@@ -495,7 +495,7 @@ async function maybeEngineMove() {
   const res = await opp.analyse(fen, opts);
   const stale = () => S.game !== g || g.rt.token !== token || g.rt.over;
   if (stale()) return;
-  const pick = pickMove(res, lvl.temp);
+  const pick = lvl.limitElo ? pickMove(res, 0) : humanMove(res, lvl, g.uci.length);
   if (!pick) return;
   let delay = 350 + Math.random() * 900;
   if (g.clock) delay = Math.min(delay, remaining(g, c.turn()) / 40);
@@ -505,7 +505,29 @@ async function maybeEngineMove() {
   applyMove(g, { from: pick.slice(0, 2), to: pick.slice(2, 4), promotion: pick[4] || undefined });
 }
 
-// Слабые уровни иногда выбирают не лучший ход: чем хуже ход, тем реже
+// Ход «как у человека»: обычно один из разумных ходов (чем хуже, тем реже),
+// а иногда — ошибка: лёгкая (0,8–2 пешки) или грубая (2–6 пешек, например подставить фигуру).
+// Мат себе в один ход не ставит: такие ходы стоят больше 6 пешек и в ошибки не попадают.
+function humanMove(res, lvl, ply) {
+  const lines = res.lines.filter((l) => l.pv?.[0]);
+  if (!lines.length) return res.best;
+  const top = lines[0].cp;
+  if (ply >= 10 && Math.random() < lvl.err) {
+    const big = Math.random() < (lvl.n <= 4 ? 0.55 : 0.4);
+    const [lo, hi] = big ? [200, 600] : [80, 200];
+    const bad = lines.filter((l) => top - l.cp >= lo && top - l.cp <= hi);
+    if (bad.length) return bad[Math.floor(Math.random() * bad.length)].pv[0];
+  }
+  const ok = lines.filter((l) => top - l.cp <= 150);
+  const w = ok.map((l) => Math.exp(-(top - l.cp) / lvl.temp));
+  let r = Math.random() * w.reduce((a, b) => a + b, 0);
+  for (let i = 0; i < ok.length; i++) {
+    r -= w[i];
+    if (r <= 0) return ok[i].pv[0];
+  }
+  return ok[0].pv[0];
+}
+
 function pickMove(res, temp) {
   const lines = res.lines.filter((l) => l.pv?.[0]);
   if (!lines.length) return res.best;
@@ -1744,9 +1766,10 @@ async function repNext() {
     }
     let mv;
     if (san) mv = new Chess(fen).move(san);
-    else { // дальше его партий — разумный ход движка, не всегда лучший
-      const res = await analyst.analyse(fen, { depth: 10, multipv: 3 });
-      const u = pickMove(res, 35);
+    else { // дальше его партий — соперник его уровня, тоже иногда ошибается
+      const lvl = levelOf(hisLevel()); // соперник его уровня, как на Lichess
+      const res = await analyst.analyse(fen, { depth: lvl.depth, multipv: lvl.mpv });
+      const u = humanMove(res, lvl, R.uci.length);
       mv = u && new Chess(fen).move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] });
     }
     await sleep(350);

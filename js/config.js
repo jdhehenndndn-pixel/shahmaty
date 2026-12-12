@@ -15,13 +15,15 @@ export const WELCOME = {
 // depth — глубина расчёта, mpv — сколько вариантов рассматривает,
 // temp — «человечность»: чем больше, тем чаще выбирает не лучший ход.
 export const LEVELS = [
-  { n: 1, name: 'Новичок',          elo: 600,  depth: 4,  mpv: 8, temp: 260 },
-  { n: 2, name: 'Ученик',           elo: 800,  depth: 5,  mpv: 6, temp: 170 },
-  { n: 3, name: 'Любитель',         elo: 1000, depth: 6,  mpv: 5, temp: 110 },
-  { n: 4, name: 'Крепкий любитель', elo: 1150, depth: 7,  mpv: 4, temp: 70 },
-  { n: 5, name: 'Разрядник',        elo: 1350, depth: 8,  mpv: 4, temp: 45 },
-  { n: 6, name: 'Клубный игрок',    elo: 1550, depth: 10, mpv: 3, temp: 28 },
-  { n: 7, name: 'Кандидат',         elo: 1800, depth: 12, mpv: 3, temp: 14 },
+// err — доля «человеческих» ошибок после 5-го хода (половина грубых: подставить фигуру, пропустить удар).
+// Подобрано по его партиям: живые соперники ~1150 зевают 2–3 раза за партию, уровень 4 — около двух.
+  { n: 1, name: 'Новичок',          elo: 600,  depth: 4,  mpv: 10, temp: 260, err: 0.20 },
+  { n: 2, name: 'Ученик',           elo: 800,  depth: 5,  mpv: 10, temp: 170, err: 0.16 },
+  { n: 3, name: 'Любитель',         elo: 1000, depth: 5,  mpv: 10, temp: 110, err: 0.12 },
+  { n: 4, name: 'Крепкий любитель', elo: 1150, depth: 6,  mpv: 10, temp: 70,  err: 0.09 },
+  { n: 5, name: 'Разрядник',        elo: 1350, depth: 8,  mpv: 8,  temp: 45,  err: 0.06 },
+  { n: 6, name: 'Клубный игрок',    elo: 1550, depth: 10, mpv: 6,  temp: 28,  err: 0.035 },
+  { n: 7, name: 'Кандидат',         elo: 1800, depth: 12, mpv: 5,  temp: 14,  err: 0.015 },
   { n: 8, name: 'Мастер',           elo: 2000, depth: 0,  mpv: 1, temp: 0, limitElo: 2000, movetime: 1000 },
 ];
 
