@@ -6,7 +6,7 @@ import { WELCOME, LEVELS, HIS_LEVEL, TIME_CONTROLS, LICHESS_NICK, DEFAULT_TC } f
 import { winPct, toWhite, terminalEval, replay, analyzeGame, summarize, CLASS_INFO } from './analysis.js';
 import { MEDALS, GROUPS, aggregate, gameFacts, findOnlyMoves, tierOf, medalClass, tierLabel } from './medals.js';
 import { bookWhite, bookBlack, INTRO as BOOK_INTRO } from './book.js';
-import { fetchGames, openingFamily } from './lichess.js';
+import { fetchGames, fetchGame, openingFamily } from './lichess.js';
 import { buildPool, ensureDaily, markResult, judgeMove, sanOfUci } from './puzzles.js';
 import { phaseStats, castleStats, openingStats, clockLeft } from './insights.js';
 
@@ -1451,6 +1451,16 @@ async function goLichess() {
   });
 }
 
+async function openLichessGame(lid) {
+  const saved = S.lgames.find((x) => x.lid === lid);
+  if (saved) { openReview(saved); return; }
+  toast('Загружаю партию с Lichess…');
+  try {
+    const rec = await fetchGame(lid);
+    if (rec && currentScreen === 'home') openReview(rec);
+  } catch { toast('Не получилось загрузить партию с Lichess'); }
+}
+
 // ---------- Моя игра ----------
 
 const tcBase = (rec) => (rec.src === 'lichess' ? [rec.base, rec.inc || 0] : [tcOf(rec.tc).base, tcOf(rec.tc).inc]);
@@ -1656,7 +1666,12 @@ async function main() {
   await loadLichess().catch(() => {});
   const welcomed = await store.get('welcomed');
   if (!welcomed) showWelcome();
-  else goHome();
+  else {
+    await goHome();
+    // бот прислал кнопку «Разобрать партию»: открываем сразу её
+    const gid = new URLSearchParams(location.search).get('game');
+    if (gid && /^[A-Za-z0-9]{8}$/.test(gid)) openLichessGame(gid);
+  }
 }
 
 main();

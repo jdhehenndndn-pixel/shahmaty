@@ -19,6 +19,14 @@ export async function fetchGames(max = 100) {
     .filter(Boolean);
 }
 
+// Одна партия по id — для кнопки «Разобрать партию» из бота
+export async function fetchGame(id) {
+  const r = await fetch(`https://lichess.org/game/export/${encodeURIComponent(id)}?moves=true&clocks=true&opening=true`,
+    { headers: { Accept: 'application/json' } });
+  if (!r.ok) throw new Error('lichess ' + r.status);
+  return toRec(await r.json());
+}
+
 function toRec(j) {
   if (j.variant && j.variant !== 'standard') return null;
   const nick = LICHESS_NICK.toLowerCase();
