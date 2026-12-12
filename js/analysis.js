@@ -56,11 +56,12 @@ export function replay(uciMoves) {
 }
 
 // Полный разбор партии: оценка каждой позиции и лучший ход в ней
-export async function analyzeGame(engine, uciMoves, onProgress) {
+export async function analyzeGame(engine, uciMoves, onProgress, shouldStop) {
   const { fens } = replay(uciMoves);
   const evals = [];
   const bests = [];
   for (let i = 0; i < fens.length; i++) {
+    if (shouldStop?.()) return null;
     const c = new Chess(fens[i]);
     const term = terminalEval(c);
     if (term !== null) {
@@ -108,7 +109,8 @@ export function summarize(uciMoves, evals, bests, playerColor) {
     };
   };
   const mine = perMove.filter((m) => m.mover === playerColor);
-  const key = mine.reduce((w, m) => (m.drop > (w?.drop ?? 4.99) ? m : w), null);
+  // «Ты не заметил» — только настоящая ошибка (падение шансов от 10 пунктов)
+  const key = mine.reduce((w, m) => (m.drop > (w?.drop ?? 9.99) ? m : w), null);
   let keyMoment = null;
   if (key && key.best) {
     const c = new Chess(fens[key.ply]);

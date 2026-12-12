@@ -98,6 +98,7 @@ function showWelcome() {
 // ---------- Главная ----------
 
 async function goHome() {
+  S.review = null;
   if (S.game && !S.game.rt.over) leaveGame();
   show('home');
   const name = tg?.initDataUnsafe?.user?.first_name;
@@ -133,10 +134,10 @@ function renderStats() {
     : '';
   $('#h-stats').innerHTML = all.n
     ? `<div class="big-stats">
-        <div><b>${all.n}</b><span>партий</span></div>
-        <div class="win"><b>${all.w}</b><span>побед</span></div>
-        <div><b>${all.d}</b><span>ничьих</span></div>
-        <div class="loss"><b>${all.l}</b><span>поражений</span></div>
+        <div><b>${all.n}</b><span>${plural(all.n, 'партия', 'партии', 'партий')}</span></div>
+        <div class="win"><b>${all.w}</b><span>${plural(all.w, 'победа', 'победы', 'побед')}</span></div>
+        <div><b>${all.d}</b><span>${plural(all.d, 'ничья', 'ничьи', 'ничьих')}</span></div>
+        <div class="loss"><b>${all.l}</b><span>${plural(all.l, 'поражение', 'поражения', 'поражений')}</span></div>
       </div>
       ${row('Блиц', blitz)}${row('Долгие', long)}
       ${all.acc != null ? `<div class="srow"><span>Средняя точность</span><b>${all.acc}%</b><span></span></div>` : ''}
@@ -233,7 +234,15 @@ function saveCurrent() {
   store.setJSON('current', plain(g));
 }
 
+// Новая партия: если есть незаконченная, сначала спрашиваем
+async function startNew(setup) {
+  const cur = await store.getJSON('current');
+  if (cur && cur.uci?.length && !(await confirmDialog('У тебя есть незаконченная партия. Начать новую? Старая не сохранится.'))) return;
+  startGame(setup);
+}
+
 async function startGame(setup, saved = null) {
+  S.review = null; // останавливает разбор, если он ещё идёт
   const g = saved || newGameObj(setup);
   const { chess } = replay(g.uci);
   const now = performance.now();
@@ -308,7 +317,10 @@ async function onUserMove(orig, dest) {
   if (!g || g.rt.over) return;
   const p = g.rt.chess.get(orig);
   let promotion;
-  if (p?.type === 'p' && (dest[1] === '8' || dest[1] === '1')) promotion = await askPromotion(g.color);
+  if (p?.type === 'p' && (dest[1] === '8' || dest[1] === '1')) {
+    promotion = await askPromotion(g.color);
+    if (S.game !== g || g.rt.over) return; // пока выбирал фигуру, партия закончилась
+  }
   applyMove(g, { from: orig, to: dest, promotion });
 }
 
@@ -430,6 +442,12 @@ function renderClocks() {
   }
 }
 
+// Только король или король с одним слоном/конём — поставить мат нельзя
+function cannotMate(chess, color) {
+  const pieces = chess.board().flat().filter((p) => p && p.color === color && p.type !== 'k');
+  return pieces.length === 0 || (pieces.length === 1 && (pieces[0].type === 'b' || pieces[0].type === 'n'));
+}
+
 function startTick() {
   clearInterval(tickTimer);
   tickTimer = setInterval(() => {
@@ -439,7 +457,10 @@ function startTick() {
     const side = g.rt.chess.turn();
     if (clockActive(g) && remaining(g, side) <= 0) {
       g.clock[side] = 0;
-      finish(side === g.color ? 'loss' : 'win', 'время');
+      const winner = side === 'w' ? 'b' : 'w';
+      // по правилам: если у соперника не хватает фигур для мата, флаг — это ничья
+      if (cannotMate(g.rt.chess, winner)) finish('draw', 'время, но матовать нечем');
+      else finish(side === g.color ? 'loss' : 'win', 'время');
     }
   }, 100);
 }
@@ -521,6 +542,7 @@ function leaveGame() {
   const g = S.game;
   if (g && !g.rt.over) saveCurrent();
   if (g) g.rt.token++;
+  $('#promo').hidden = true;
   clearInterval(tickTimer);
   tg?.disableClosingConfirmation?.();
   S.game = null;
@@ -539,13 +561,22 @@ async function finish(result, reason) {
   if (g.clock) for (const side of ['w', 'b']) g.clock[side] = remaining(g, side);
   g.rt.over = true;
   g.rt.token++;
+  $('#promo').hidden = true;
   clearInterval(tickTimer);
   tg?.disableClosingConfirmation?.();
   syncBoard();
   renderStatus({ win: 'Победа!', loss: 'Поражение', draw: 'Ничья' }[result] + ' · ' + reason);
   notify(result === 'win' ? 'success' : result === 'loss' ? 'error' : 'warning');
-  const rec = { ...plain(g), result, reason };
   await store.remove('current');
+  // Партию, где он сделал меньше двух ходов, не считаем: это не игра, а отмена
+  const myMoves = g.uci.filter((_, i) => (i % 2 === 0) === (g.color === 'w')).length;
+  if (myMoves < 2) {
+    toast('Партия слишком короткая, в статистику не идёт');
+    await sleep(1300);
+    if (S.game === g) { S.game = null; goHome(); }
+    return;
+  }
+  const rec = { ...plain(g), result, reason };
   await store.saveGame(rec);
   await sleep(1300);
   if (S.game === g) {
@@ -563,7 +594,8 @@ async function openReview(rec) {
   show('review');
   if (!cgReview) {
     cgReview = Chessground($('#r-board'), {
-      viewOnly: true, coordinates: true, animation: { duration: 150 },
+      coordinates: true, animation: { duration: 150 },
+      movable: { color: undefined, free: false }, premovable: { enabled: false },
       drawable: { enabled: false, visible: true },
     });
   }
@@ -571,6 +603,7 @@ async function openReview(rec) {
   renderReviewHead();
   renderTiles();
   $('#r-key').hidden = true;
+  $('#r-progress').hidden = true;
   $('#r-chart').innerHTML = '';
   renderMoves();
   renderReviewPos();
@@ -588,7 +621,10 @@ async function runAnalysis(R) {
     prog.querySelector('span').textContent = `Разбираю партию… ${Math.round(p * 100)}%`;
   };
   setP(0);
-  const { evals, bests } = await analyzeGame(analyst, rec.uci, setP);
+  // разбор останавливается, если он ушёл с этого экрана; при следующем открытии начнётся заново
+  const res = await analyzeGame(analyst, rec.uci, setP, () => S.review !== R);
+  if (!res) return;
+  const { evals, bests } = res;
   rec.evals = evals;
   rec.bests = bests;
   const sum = summarize(rec.uci, evals, bests, rec.color);
@@ -623,6 +659,13 @@ function renderReviewHead() {
     <div class="muted small">${date}</div>`;
 }
 
+function plural(n, one, few, many) {
+  const a = n % 10, b = n % 100;
+  if (a === 1 && b !== 11) return one;
+  if (a >= 2 && a <= 4 && (b < 12 || b > 14)) return few;
+  return many;
+}
+
 const moveLabel = (ply) => `${Math.floor(ply / 2) + 1}${ply % 2 ? '…' : '.'}`;
 
 function renderTiles() {
@@ -636,13 +679,14 @@ function renderTiles() {
     tiles.push(`<div class="tile"><b>${R.sum.me.accuracy}%</b><span>твоя точность</span><i>соперник ${R.sum.opp.accuracy}%</i></div>`);
     tiles.push(`<div class="tile"><b><em class="c-bl">${R.sum.me.blunders}</em> · <em class="c-mi">${R.sum.me.mistakes}</em> · <em class="c-in">${R.sum.me.inaccuracies}</em></b><span>зевки · ошибки · неточности</span></div>`);
   }
-  tiles.push(`<div class="tile"><b>${Math.ceil(rec.uci.length / 2)}</b><span>ходов</span><i>на все ушло ${fmtDur(myTotal)}</i></div>`);
+  const nMoves = Math.ceil(rec.uci.length / 2);
+  tiles.push(`<div class="tile"><b>${nMoves}</b><span>${plural(nMoves, 'ход', 'хода', 'ходов')}</span><i>на все ушло ${fmtDur(myTotal)}</i></div>`);
   if (longest && longest[0] > 0) {
     tiles.push(`<div class="tile clickable" data-ply="${longest[1]}"><b>${fmtDur(longest[0])}</b><span>дольше всего думал</span><i>ход ${moveLabel(longest[1])} ${esc(R.moves[longest[1]].san)}</i></div>`);
   }
   $('#r-tiles').innerHTML = tiles.join('');
   document.querySelectorAll('#r-tiles [data-ply]').forEach((t) => {
-    t.onclick = () => goPly(+t.dataset.ply + 1);
+    t.onclick = () => { goPly(+t.dataset.ply + 1); ensureBoardVisible(); };
   });
 }
 
@@ -659,9 +703,64 @@ function renderKey() {
     <div class="key-title">Ты не заметил</div>
     <p>Ход ${moveLabel(k.ply)} ${esc(k.san)}: шансы упали с ${Math.round(k.before)}% до ${Math.round(k.after)}%.
     В этой позиции был ход сильнее. Найдёшь?</p>
-    <div class="row"><button class="btn" id="k-try">Посмотреть позицию</button><button class="btn" id="k-show">Показать ответ</button></div>`;
-  $('#k-try').onclick = () => { R.puzzle = 'ask'; goPly(k.ply); $('#r-board').scrollIntoView({ behavior: 'smooth', block: 'center' }); };
-  $('#k-show').onclick = () => { R.puzzle = 'show'; goPly(k.ply); $('#r-board').scrollIntoView({ behavior: 'smooth', block: 'center' }); };
+    <div class="row"><button class="btn primary" id="k-try">Решить задачу</button><button class="btn" id="k-show">Показать ответ</button></div>`;
+  const open = (mode) => {
+    R.puzzle = mode;
+    R.feedback = '';
+    goPly(k.ply);
+    $('#r-board').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+  $('#k-try').onclick = () => open('ask');
+  $('#k-show').onclick = () => open('show');
+}
+
+// «Найдёшь?» — он делает ход прямо на доске, приложение проверяет
+async function onPuzzleMove(orig, dest) {
+  const R = S.review;
+  const k = R?.sum?.keyMoment;
+  if (!R || !k || R.puzzle !== 'ask' || R.ply !== k.ply) return;
+  const c = new Chess(R.fens[k.ply]);
+  const p = c.get(orig);
+  const promotion = p?.type === 'p' && (dest[1] === '8' || dest[1] === '1') ? 'q' : undefined;
+  let mv = null;
+  try { mv = c.move({ from: orig, to: dest, promotion }); } catch {}
+  if (!mv) { renderReviewPos(); return; }
+  const uci = mv.from + mv.to + (mv.promotion || '');
+  const retry = (text) => {
+    R.feedback = text;
+    notify('error');
+    $('#r-info').innerHTML = `<b>${esc(text)}</b>`;
+    setTimeout(() => { if (S.review === R && R.puzzle === 'ask') renderReviewPos(); }, 1000);
+  };
+  if (uci.slice(0, 4) === k.best.slice(0, 4)) return puzzleSolved(R, mv.san, true);
+  if (uci === k.uci) return retry(`${mv.san} — это ход из партии. Попробуй другой.`);
+  cgReview.set({ movable: { color: undefined, dests: new Map() } });
+  $('#r-info').innerHTML = 'Проверяю…';
+  let cp = terminalEval(c);
+  if (cp === null) {
+    const r = await analyst.analyse(c.fen(), { depth: 12 });
+    cp = r.lines[0] ? toWhite(r.lines[0].cp, c.fen()) : 0;
+  }
+  if (S.review !== R || R.puzzle !== 'ask') return;
+  const after = winPct((R.rec.color === 'w' ? 1 : -1) * cp);
+  if (after >= k.before - 3) return puzzleSolved(R, mv.san, false);
+  retry(`${mv.san} — не то, шансы были бы ${Math.round(after)}%. Попробуй ещё.`);
+}
+
+function puzzleSolved(R, san, exact) {
+  R.puzzle = 'solved';
+  R.solvedSan = san;
+  R.solvedExact = exact;
+  notify('success');
+  R.rec.solved = true; // пригодится для ачивок
+  store.saveGame(R.rec);
+  renderReviewPos();
+}
+
+// Если доска уехала за экран — возвращаем её в поле зрения
+function ensureBoardVisible() {
+  const r = $('#r-board').getBoundingClientRect();
+  if (r.top < 0 || r.bottom > window.innerHeight) $('#r-board').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 function sanOf(fen, uci) {
@@ -673,7 +772,7 @@ function goPly(i) {
   if (!R) return;
   const prev = R.ply;
   R.ply = Math.max(0, Math.min(R.fens.length - 1, i));
-  if (R.puzzle && R.sum?.keyMoment && R.ply !== R.sum.keyMoment.ply) R.puzzle = false;
+  if (R.puzzle && R.sum?.keyMoment && R.ply !== R.sum.keyMoment.ply) { R.puzzle = false; R.feedback = ''; }
   if (prev !== R.ply) haptic('light');
   renderReviewPos();
 }
@@ -695,13 +794,25 @@ function renderReviewPos() {
   const sign = R.rec.color === 'w' ? 1 : -1;
   let info = '';
   const k = R.sum?.keyMoment;
-  if (R.puzzle && k && i === k.ply) {
+  const puzzleHere = R.puzzle && k && i === k.ply;
+  const canMove = puzzleHere && R.puzzle === 'ask';
+  cgReview.set({
+    movable: canMove
+      ? { color: cgColor(R.rec.color), dests: dests(c), free: false, showDests: true, events: { after: onPuzzleMove } }
+      : { color: undefined, dests: new Map() },
+  });
+  if (puzzleHere) {
     if (R.puzzle === 'show') {
       shapes.push({ orig: k.best.slice(0, 2), dest: k.best.slice(2, 4), brush: 'green' });
       shapes.push({ orig: k.uci.slice(0, 2), dest: k.uci.slice(2, 4), brush: 'red' });
       info = `<b>Сильнее было ${esc(k.bestSan)}</b> (зелёная стрелка). Ты сыграл ${esc(k.san)} (красная).`;
+    } else if (R.puzzle === 'solved') {
+      shapes.push({ orig: k.best.slice(0, 2), dest: k.best.slice(2, 4), brush: 'green' });
+      info = R.solvedExact
+        ? `<b class="ok">Верно!</b> ${esc(R.solvedSan)} — сильнейший ход здесь. С ним шансы были бы ${Math.round(k.before)}%, а не ${Math.round(k.after)}%.`
+        : `<b class="ok">Тоже отличный ход!</b> ${esc(R.solvedSan)} сохраняет позицию. Движок предпочёл бы ${esc(k.bestSan)} (зелёная стрелка).`;
     } else {
-      info = `<b>Твой ход.</b> Подумай, что здесь сильнее, чем ${esc(k.san)}. Потом нажми «Показать ответ».`;
+      info = `<b>Твой ход.</b> Найди ход сильнее, чем ${esc(k.san)}, и сделай его прямо на доске.`;
     }
   } else if (i === 0) {
     info = 'Начальная позиция';
@@ -752,7 +863,7 @@ function renderMoves() {
     rows.push(`<div class="mrow"><span class="mnum">${i / 2 + 1}.</span>${cell(i)}${cell(i + 1)}</div>`);
   }
   $('#r-moves').innerHTML = rows.join('');
-  document.querySelectorAll('#r-moves .mv').forEach((b) => (b.onclick = () => goPly(+b.dataset.ply + 1)));
+  document.querySelectorAll('#r-moves .mv').forEach((b) => (b.onclick = () => { goPly(+b.dataset.ply + 1); ensureBoardVisible(); }));
 }
 
 function renderChart() {
@@ -820,7 +931,7 @@ async function main() {
     const cur = await store.getJSON('current');
     if (cur) startGame(null, cur);
   };
-  $('#s-play').onclick = () => { store.setJSON('setup', S.setup); startGame(S.setup); };
+  $('#s-play').onclick = () => { store.setJSON('setup', S.setup); startNew(S.setup); };
   $('#g-undo').onclick = undo;
   $('#g-hint').onclick = hint;
   $('#g-resign').onclick = resign;
@@ -840,12 +951,15 @@ async function main() {
   $('#r-home').onclick = goHome;
   $('#r-rematch').onclick = async () => {
     const rec = S.review.rec;
-    const saved = await store.getJSON('setup', {});
-    startGame({ color: saved.color || rec.color, level: rec.level, tc: rec.tc, mode: rec.mode });
+    // реванш — другим цветом
+    startNew({ color: rec.color === 'w' ? 'b' : 'w', level: rec.level, tc: rec.tc, mode: rec.mode });
   };
   window.addEventListener('resize', () => {
     if (currentScreen === 'review' && S.review?.sum) renderChart();
   });
+  // Свернул или закрыл приложение — сразу сохраняем часы, чтобы время не «возвращалось»
+  document.addEventListener('visibilitychange', () => { if (document.hidden) saveCurrent(); });
+  window.addEventListener('pagehide', saveCurrent);
 
   await loadLichess().catch(() => {});
   const welcomed = await store.get('welcomed');

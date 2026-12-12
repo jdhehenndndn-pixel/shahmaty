@@ -4,9 +4,13 @@
 const tg = window.Telegram?.WebApp;
 const cloud = tg && tg.initData && tg.isVersionAtLeast?.('6.9') ? tg.CloudStorage : null;
 
-export async function get(key) {
+// strict: при ошибке Telegram бросаем исключение, а не притворяемся, что ключа нет
+export async function get(key, strict = false) {
   if (cloud) {
-    return new Promise((res) => cloud.getItem(key, (err, val) => res(err ? null : val || null)));
+    return new Promise((res, rej) => cloud.getItem(key, (err, val) => {
+      if (err && strict) rej(new Error(String(err)));
+      else res(err ? null : val || null);
+    }));
   }
   return localStorage.getItem('chess_' + key);
 }
@@ -60,9 +64,25 @@ export async function listGameIds() {
   return getJSON('games', []);
 }
 
+// Список партий читаем строго: если Telegram не ответил, пробуем ещё раз,
+// и ни за что не перезаписываем список пустым
+async function readIdsStrict() {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const raw = await get('games', true);
+      if (!raw) return [];
+      const ids = JSON.parse(raw);
+      if (Array.isArray(ids)) return ids;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+  }
+  return null;
+}
+
 export async function saveGame(rec) {
   await set('g' + rec.id, pack(rec));
-  const ids = await listGameIds();
+  const ids = await readIdsStrict();
+  if (!ids) return; // партия сохранена, а список не трогаем, чтобы не потерять историю
   if (!ids.includes(rec.id)) {
     ids.unshift(rec.id);
     await setJSON('games', ids.slice(0, 280));
