@@ -349,3 +349,35 @@ cg-board square.check { background: radial-gradient(ellipse at center, rgba(229,
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes raysIn { from { opacity: 0; transform: scale(.5); } }
 @keyframes fall { 0% { opacity: 1; transform: translateY(0) rotate(0); } 100% { opacity: 0; transform: translateY(340px) rotate(540deg); } }
+
+/* ===================== Плитки, задачи, Lichess, «Моя игра», тренажёр ===================== */
+.tools { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+.tool {
+  text-align: left; padding: 12px; border-radius: 14px; background: var(--card); border: 1px solid var(--line);
+  color: var(--text); font: inherit; cursor: pointer; position: relative;
+}
+.tool b { display: block; font-size: 14.5px; margin-bottom: 3px; }
+.tool span { font-size: 12px; color: var(--muted); }
+.tool.hot { border-color: var(--accent); background: var(--accent-soft); }
+.tool.hot::after { content: ''; position: absolute; top: 10px; right: 10px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent2); }
+.tool:active { transform: scale(.98); }
+
+.tip { margin: 6px 0 0; padding: 10px 12px; border-radius: 12px; background: var(--card); border: 1px solid var(--line); font-size: 14px; }
+.tip.good { border-color: var(--win); }
+.tip.warn { border-color: var(--c-mi); }
+
+.p-src { margin: 2px 0 10px; }
+.card.center { text-align: center; }
+.done-mark { font-size: 34px; color: var(--win); line-height: 1; margin-bottom: 6px; }
+
+#i-body .card h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 14px 0 4px; }
+.tips { margin: 6px 0 0; padding-left: 18px; }
+.tips li { margin: 6px 0; }
+.srow.head { font-size: 12px; color: var(--muted); border-top: 0; padding-bottom: 0; }
+.srow.head span { text-align: center; }
+.srow.head span:last-child { text-align: right; }
+.orow { display: grid; grid-template-columns: 1fr auto 60px 38px; gap: 8px; align-items: center; padding: 7px 0; border-top: 1px solid var(--line); font-size: 14px; }
+.orow .on { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.orow b { text-align: right; }
+.obar { height: 6px; background: var(--card2); border-radius: 3px; overflow: hidden; }
+.obar i { display: block; height: 100%; background: var(--accent); }

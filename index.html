@@ -50,6 +50,12 @@
   </header>
   <button class="btn primary big" id="h-new">Новая партия</button>
   <button class="btn big" id="h-continue" hidden>Продолжить партию</button>
+  <div class="tools">
+    <button class="tool" id="h-puzzles"><b>Задачи дня</b><span id="h-pz-sub">из твоих ошибок</span></button>
+    <button class="tool" id="h-insights"><b>Моя игра</b><span>где теряются очки</span></button>
+    <button class="tool" id="h-lichess"><b>Партии с Lichess</b><span>разбор живых игр</span></button>
+    <button class="tool" id="h-opening"><b>Дебют против 1.d4</b><span>тренажёр схемы</span></button>
+  </div>
   <div class="card clickable" id="h-medals"></div>
   <div class="card" id="h-stats"></div>
   <h2 class="section-title">Последние партии</h2>
@@ -74,6 +80,7 @@
   <div class="player-row"><div class="pname" id="g-me-name"></div><div class="clock" id="g-clock-bottom"></div></div>
   <div class="evalwrap" id="g-evalbar" hidden><span class="evaltext">Считаю шансы…</span><div class="evalbar"><div class="fill"></div></div></div>
   <div class="status" id="g-status"></div>
+  <div class="tip" id="g-tip" hidden></div>
   <div class="game-actions">
     <button class="btn" id="g-undo">↶ Назад</button>
     <button class="btn" id="g-hint">Подсказка</button>
@@ -103,10 +110,32 @@
   </div>
 </section>
 
+<section id="puzzle" class="screen">
+  <div class="m-head"><h1>Задачи дня</h1><span class="muted small" id="p-count"></span></div>
+  <div id="p-main">
+    <div class="muted small p-src" id="p-src"></div>
+    <div class="board-wrap"><div id="p-board" class="cg-wrap"></div></div>
+    <div class="move-info" id="p-info"></div>
+    <div class="row"><button class="btn" id="p-show">Показать ответ</button><button class="btn primary" id="p-next">Следующая</button></div>
+  </div>
+  <div id="p-done" hidden></div>
+</section>
+
+<section id="lichess" class="screen">
+  <h1>Партии с Lichess</h1>
+  <p class="muted small" id="l-note"></p>
+  <div id="l-list" class="game-list"></div>
+</section>
+
+<section id="insights" class="screen">
+  <h1>Моя игра</h1>
+  <div id="i-body"></div>
+</section>
+
 <section id="medals" class="screen">
   <div class="m-head"><h1>Медальки</h1><span class="muted small" id="m-count"></span></div>
   <div class="pbar"><div id="m-bar"></div></div>
-  <p class="muted small m-note">Медальки дают за честные партии от 10 ходов. Задачи «Ты не заметил» засчитываются, если решены без подсказки.</p>
+  <p class="muted small m-note">Медальки дают за честные партии от 10 ходов. Задачи из твоих ошибок засчитываются, если решены без подсказки.</p>
   <div id="m-groups"></div>
 </section>
 

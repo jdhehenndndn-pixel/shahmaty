@@ -17,7 +17,7 @@ export const TIER_NAMES = ['бронза', 'серебро', 'золото'];
 
 const ownCount = (rec) => rec.uci.filter((_, i) => (i % 2 === 0) === (rec.color === 'w')).length;
 
-function isEndgame(fen) {
+export function isEndgame(fen) {
   const placement = fen.split(' ')[0];
   const queens = (placement.match(/[qQ]/g) || []).length;
   const pieces = (placement.match(/[rnbRNB]/g) || []).length;
@@ -87,7 +87,7 @@ export async function findOnlyMoves(engine, rec, sum, shouldStop) {
 
 // ---------- Сводка по всем партиям ----------
 
-export function aggregate(games, { hisLevel, lichessRapid }) {
+export function aggregate(games, { hisLevel, lichessRapid, puzzles = 0 }) {
   const list = [...games].sort((a, b) => a.date - b.date);
   const honest = list.filter((g) => g.mode === 'honest' && (g.f?.own ?? ownCount(g)) >= MIN_MOVES);
   const analysed = honest.filter((g) => g.f && g.f.acc != null);
@@ -133,7 +133,7 @@ export function aggregate(games, { hisLevel, lichessRapid }) {
   return {
     n: honest.length,
     wins: wins.length,
-    solved: count(list, (g) => g.solved),
+    solved: count(list, (g) => g.solved) + puzzles, // задачи из разборов + задачи дня
     bestAcc: Math.max(0, ...analysed.map((g) => g.f.acc)),
     noBlunder20: any(analysed, (g) => g.f.own >= 20 && g.f.bl === 0),
     comeback: any(wins, (g) => g.f?.minP != null && g.f.minP <= 20),
@@ -179,7 +179,7 @@ export const MEDALS = [
   { id: 'first_win', g: 'start', icon: '♔', name: 'Первая победа', t: [1], v: (A) => A.wins,
     desc: () => 'Выиграть честную партию на любом уровне.' },
   { id: 'pupil', g: 'start', icon: '✦', name: 'Ученик', t: [1], v: (A) => A.solved,
-    desc: () => 'Решить первую задачу «Ты не заметил» в разборе партии.' },
+    desc: () => 'Решить первую задачу из своих ошибок: в разборе партии или в задачах дня.' },
 
   { id: 'castle', g: 'habits', icon: '♜', name: 'Король в безопасности', t: [5, 15, 30], v: (A) => A.castle,
     desc: (i) => `Сделать рокировку до 10-го хода в ${[5, 15, 30][i]} партиях.`,
@@ -233,7 +233,7 @@ export const MEDALS = [
     desc: (i) => `${[3, 5, 7][i]} побед подряд (соперники с 3-го уровня).`,
     prog: (v, n) => `рекорд: ${v} из ${n} побед подряд` },
   { id: 'detective', g: 'growth', icon: '✧', name: 'Детектив', t: [10, 25, 50], v: (A) => A.solved,
-    desc: (i) => `Решить ${[10, 25, 50][i]} задач «Ты не заметил».`,
+    desc: (i) => `Решить ${[10, 25, 50][i]} задач из своих ошибок.`,
     prog: (v, n) => `${v} из ${n} задач` },
 
   { id: 'week', g: 'steady', icon: '7', name: 'Неделя', t: [7], v: (A) => A.dayStreak,

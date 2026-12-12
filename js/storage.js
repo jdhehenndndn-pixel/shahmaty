@@ -60,16 +60,19 @@ function pack(rec) {
   return s;
 }
 
-export async function listGameIds() {
-  return getJSON('games', []);
+// Партии с Lichess (только разобранные) лежат в отдельном списке «lgames»
+const listOf = (rec) => (rec.src === 'lichess' ? 'lgames' : 'games');
+
+export async function listGameIds(list = 'games') {
+  return getJSON(list, []);
 }
 
 // Список партий читаем строго: если Telegram не ответил, пробуем ещё раз,
 // и ни за что не перезаписываем список пустым
-async function readIdsStrict() {
+async function readIdsStrict(list) {
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      const raw = await get('games', true);
+      const raw = await get(list, true);
       if (!raw) return [];
       const ids = JSON.parse(raw);
       if (Array.isArray(ids)) return ids;
@@ -81,11 +84,14 @@ async function readIdsStrict() {
 
 export async function saveGame(rec) {
   await set('g' + rec.id, pack(rec));
-  const ids = await readIdsStrict();
+  const list = listOf(rec);
+  const ids = await readIdsStrict(list);
   if (!ids) return; // партия сохранена, а список не трогаем, чтобы не потерять историю
   if (!ids.includes(rec.id)) {
     ids.unshift(rec.id);
-    await setJSON('games', ids.slice(0, 280));
+    const max = list === 'games' ? 280 : 80;
+    for (const old of ids.slice(max)) remove('g' + old); // старые разборы Lichess вытесняются
+    await setJSON(list, ids.slice(0, max));
   }
 }
 
@@ -93,8 +99,8 @@ export async function loadGame(id) {
   return getJSON('g' + id);
 }
 
-export async function loadGames(limit = 300) {
-  const ids = (await listGameIds()).slice(0, limit);
+export async function loadGames(limit = 300, list = 'games') {
+  const ids = (await listGameIds(list)).slice(0, limit);
   if (cloud && ids.length) {
     const keys = ids.map((id) => 'g' + id);
     const out = [];

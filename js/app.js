@@ -5,14 +5,24 @@ import * as store from './storage.js';
 import { WELCOME, LEVELS, HIS_LEVEL, TIME_CONTROLS, LICHESS_NICK, DEFAULT_TC } from './config.js';
 import { winPct, toWhite, terminalEval, replay, analyzeGame, summarize, CLASS_INFO } from './analysis.js';
 import { MEDALS, GROUPS, aggregate, gameFacts, findOnlyMoves, tierOf, medalClass, tierLabel } from './medals.js';
+import { bookWhite, bookBlack, INTRO as BOOK_INTRO } from './book.js';
+import { fetchGames, openingFamily } from './lichess.js';
+import { buildPool, ensureDaily, markResult, judgeMove, sanOfUci } from './puzzles.js';
+import { phaseStats, castleStats, openingStats, clockLeft } from './insights.js';
 
 const tg = window.Telegram?.WebApp?.initData ? window.Telegram.WebApp : null;
 const $ = (s, r = document) => r.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
-const S = { setup: null, game: null, review: null, games: [], lichess: null, medals: null, agg: null };
-let opp, analyst, cgGame, cgReview, tickTimer, liveTok = 0, currentScreen = '';
+const S = {
+  setup: null, game: null, review: null, games: [], lichess: null, medals: null, agg: null,
+  lgames: [], lgList: null, pz: {}, pzs: [], pool: new Map(), P: null, batch: null,
+};
+let opp, analyst, cgGame, cgReview, cgPuzzle, tickTimer, liveTok = 0, currentScreen = '';
+
+// Тренировка и тренажёр дебюта: видно шансы, можно ход назад и подсказку
+const isTrain = (g) => g.mode === 'train' || g.mode === 'opening';
 
 // ---------- Telegram и навигация ----------
 
@@ -68,6 +78,7 @@ function show(id) {
 function onBack() {
   if (!$('#m-sheet').hidden) { $('#m-sheet').hidden = true; return; }
   if (currentScreen === 'game') leaveGame();
+  else if (currentScreen === 'review' && S.review?.rec.src === 'lichess') goLichess();
   else goHome();
 }
 
@@ -142,8 +153,12 @@ async function goHome() {
   const cur = await store.getJSON('current');
   $('#h-continue').hidden = !cur;
   S.games = await store.loadGames();
+  S.lgames = await store.loadGames(80, 'lgames');
   renderStats();
   renderList();
+  await initPuzzles();
+  renderTools();
+  if (!S.lgList) ensureLgList().catch(() => {}); // партии с Lichess подгружаем заранее
   // у старых партий досчитываем факты для медалек (без движка, это быстро)
   for (const g of S.games) {
     if (g.f) continue;
@@ -201,7 +216,7 @@ function renderList() {
     const date = d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' });
     return `<button class="game-item" data-id="${g.id}">
       <span class="res ${r[1]}">${r[0]}</span>
-      <span class="gi-main"><span><b>${esc(levelOf(g.level).name)}</b> · ${tcOf(g.tc).label}${g.mode === 'train' ? ' · <i>трен.</i>' : ''}</span>
+      <span class="gi-main"><span><b>${esc(levelOf(g.level).name)}</b> · ${tcOf(g.tc).label}${g.mode === 'train' ? ' · <i>трен.</i>' : g.mode === 'opening' ? ' · <i>дебют</i>' : ''}</span>
         <span class="muted small">${date}${g.acc != null ? ' · точность ' + g.acc + '%' : ''}</span></span>
       <span class="chev">›</span></button>`;
   }).join('');
@@ -302,7 +317,7 @@ async function startGame(setup, saved = null) {
   startTick();
   tg?.enableClosingConfirmation?.();
   maybeEngineMove();
-  if (g.mode === 'train') liveEval();
+  if (isTrain(g)) liveEval();
 }
 
 function setupGameUI(g) {
@@ -310,7 +325,8 @@ function setupGameUI(g) {
   $('#g-opp-name').innerHTML = `<b>${esc(lvl.name)}</b> <span class="muted">≈${lvl.elo}</span>`;
   const me = tg?.initDataUnsafe?.user?.first_name || 'Ты';
   $('#g-me-name').innerHTML = `<b>${esc(me)}</b>`;
-  const train = g.mode === 'train';
+  const train = isTrain(g);
+  showTip(g.mode === 'opening' && !g.uci.length ? BOOK_INTRO : '');
   $('#g-undo').hidden = !train;
   $('#g-hint').hidden = !train;
   $('#g-evalbar').hidden = !train;
@@ -368,7 +384,43 @@ async function onUserMove(orig, dest) {
     promotion = await askPromotion(g.color);
     if (S.game !== g || g.rt.over) return; // пока выбирал фигуру, партия закончилась
   }
+  if (g.mode === 'opening' && !bookCheck(g, orig, dest, promotion)) return;
   applyMove(g, { from: orig, to: dest, promotion });
+}
+
+// ---------- Тренажёр дебюта ----------
+
+function showTip(html, kind = '') {
+  const t = $('#g-tip');
+  t.innerHTML = html;
+  t.className = 'tip ' + kind;
+  t.hidden = !html;
+}
+
+// Ход по схеме — проходит, не по схеме — возвращаем и показываем нужный ход
+function bookCheck(g, orig, dest, promotion) {
+  const fen = g.rt.chess.fen();
+  const exp = bookBlack(fen);
+  if (!exp || g.color !== 'b') return true;
+  const c = new Chess(fen);
+  let mv = null;
+  try { mv = c.move({ from: orig, to: dest, promotion }); } catch {}
+  if (!mv) return true;
+  if (mv.san === exp.san) {
+    showTip(`<b>✓ ${esc(exp.san)}</b> — ${esc(exp.why)}`, 'good');
+    return true;
+  }
+  g.bookErr = (g.bookErr || 0) + 1;
+  const want = new Chess(fen).move(exp.san);
+  syncBoard();
+  cgGame.setAutoShapes([{ orig: want.from, dest: want.to, brush: 'green' }]);
+  showTip(`<b>Не по схеме.</b> Здесь играем ${esc(exp.san)}: ${esc(exp.why)}`, 'warn');
+  notify('error');
+  return false;
+}
+
+async function startOpening() {
+  await startNew({ color: 'b', level: hisLevel(), tc: 'none', mode: 'opening' });
 }
 
 function applyMove(g, m) {
@@ -390,9 +442,22 @@ function applyMove(g, m) {
   haptic(mv.captured ? 'medium' : 'light');
   saveCurrent();
   if (checkEnd()) return true;
+  castleNudge(g, mv);
   maybeEngineMove();
-  if (g.mode === 'train') liveEval();
+  if (isTrain(g)) liveEval();
   return true;
+}
+
+// В тренировке: если к 10-му ходу король всё ещё в центре — одно напоминание
+function castleNudge(g, mv) {
+  if (!isTrain(g) || mv.color !== g.color || g.rt.castleTip) return;
+  const mine = g.uci.filter((_, i) => (i % 2 === 0) === (g.color === 'w')).length;
+  const rights = g.rt.chess.fen().split(' ')[2];
+  const can = g.color === 'w' ? /[KQ]/.test(rights) : /[kq]/.test(rights);
+  if (mine >= 10 && can) {
+    g.rt.castleTip = true;
+    showTip('<b>Король ещё в центре.</b> Подумай о рокировке: король в центре — частая причина мата.', 'warn');
+  }
 }
 
 async function maybeEngineMove() {
@@ -402,6 +467,23 @@ async function maybeEngineMove() {
   if (c.turn() === g.color) return;
   const token = g.rt.token;
   const fen = c.fen();
+  if (g.mode === 'opening') {
+    const book = bookWhite(fen);
+    if (book) {
+      renderStatus('Соперник думает…');
+      await sleep(400 + Math.random() * 500);
+      if (S.game !== g || g.rt.token !== token || g.rt.over) return;
+      const san = book[Math.floor(Math.random() * book.length)];
+      const mv = new Chess(fen).move(san);
+      applyMove(g, { from: mv.from, to: mv.to, promotion: mv.promotion });
+      return;
+    }
+    if (!g.rt.bookDone && g.uci.length) {
+      g.rt.bookDone = true;
+      const err = g.bookErr || 0;
+      showTip(`<b>Схема построена!</b> ${err ? `Подсказок по схеме: ${err}.` : 'Без единой подсказки.'} Дальше играй сам, шансы видно сверху.`, 'good');
+    }
+  }
   const lvl = levelOf(g.level);
   renderStatus('Соперник думает…');
   const t0 = performance.now();
@@ -527,7 +609,7 @@ function renderStatus(text) {
 
 async function liveEval() {
   const g = S.game;
-  if (!g || g.mode !== 'train') return;
+  if (!g || !isTrain(g)) return;
   const c = g.rt.chess;
   const fen = c.fen();
   const tok = ++liveTok;
@@ -552,7 +634,7 @@ async function liveEval() {
 
 function undo() {
   const g = S.game;
-  if (!g || g.rt.over || g.mode !== 'train' || !g.uci.length) return;
+  if (!g || g.rt.over || !isTrain(g) || !g.uci.length) return;
   const c = g.rt.chess;
   g.rt.token++;
   let undoneMine = false;
@@ -574,6 +656,13 @@ async function hint() {
   const g = S.game;
   if (!g || g.rt.over || g.rt.chess.turn() !== g.color) return;
   const fen = g.rt.chess.fen();
+  const exp = g.mode === 'opening' && bookBlack(fen);
+  if (exp) {
+    const mv = new Chess(fen).move(exp.san);
+    cgGame.setAutoShapes([{ orig: mv.from, dest: mv.to, brush: 'green' }]);
+    showTip(`По схеме: <b>${esc(exp.san)}</b> — ${esc(exp.why)}`);
+    return;
+  }
   $('#g-hint').disabled = true;
   const res = await analyst.analyse(fen, { depth: 14 });
   $('#g-hint').disabled = false;
@@ -647,6 +736,8 @@ async function openReview(rec) {
     });
   }
   cgReview.set({ orientation: rec.color === 'w' ? 'white' : 'black' });
+  $('#r-rematch').hidden = rec.src === 'lichess';
+  $('#r-home').textContent = rec.src === 'lichess' ? 'К партиям Lichess' : 'На главную';
   renderReviewHead();
   renderTiles();
   $('#r-key').hidden = true;
@@ -681,9 +772,7 @@ async function runAnalysis(R) {
   // сначала сохраняем разбор, чтобы он не пропал, если уйти с экрана
   rec.f = gameFacts(rec, sum, 0);
   await store.saveGame(rec);
-  const i = S.games.findIndex((g) => g.id === rec.id);
-  if (i >= 0) S.games[i] = rec;
-  else S.games.unshift(rec);
+  upsertRec(rec);
   // для медальки «Единственный ход» движок ещё раз смотрит его лучшие ходы
   if (rec.mode === 'honest' && S.review === R) {
     prog.querySelector('span').textContent = 'Ищу сильные ходы…';
@@ -694,6 +783,14 @@ async function runAnalysis(R) {
   prog.hidden = true;
   computeSummary(R);
   deliverAwards(await checkMedals(rec.id));
+}
+
+// Партия в памяти: наши — в S.games, разобранные с Lichess — в S.lgames
+function upsertRec(rec) {
+  const arr = rec.src === 'lichess' ? S.lgames : S.games;
+  const i = arr.findIndex((g) => g.id === rec.id);
+  if (i >= 0) arr[i] = rec;
+  else arr.unshift(rec);
 }
 
 function computeSummary(R) {
@@ -708,11 +805,18 @@ function computeSummary(R) {
 function renderReviewHead() {
   const rec = S.review.rec;
   const t = { win: 'Победа!', loss: 'Поражение', draw: 'Ничья' }[rec.result];
-  const lvl = levelOf(rec.level);
   const date = new Date(rec.date).toLocaleString('ru-RU', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
+  let sub;
+  if (rec.src === 'lichess') {
+    sub = `${esc(rec.reason)} · против ${esc(rec.opp.name)}${rec.opp.rating ? ' (' + rec.opp.rating + ')' : ''} · ${esc(rec.tcLabel)} · Lichess`;
+  } else {
+    const lvl = levelOf(rec.level);
+    const mode = { train: 'тренировка', opening: 'тренажёр дебюта' }[rec.mode] || 'честная партия';
+    sub = `${esc(rec.reason)} · ${esc(lvl.name)} (≈${lvl.elo}) · ${tcOf(rec.tc).label} · ${mode}`;
+  }
   $('#r-head').innerHTML = `
     <div class="rh-title ${rec.result}">${t}</div>
-    <div class="muted small">${esc(rec.reason)} · ${esc(lvl.name)} (≈${lvl.elo}) · ${tcOf(rec.tc).label} · ${rec.mode === 'train' ? 'тренировка' : 'честная партия'}</div>
+    <div class="muted small">${sub}</div>
     <div class="muted small">${date}</div>`;
 }
 
@@ -816,7 +920,7 @@ function puzzleSolved(R, san, exact) {
   store.saveGame(R.rec);
   renderReviewPos();
   if (first) {
-    if (!S.games.some((g) => g.id === R.rec.id)) S.games.unshift(R.rec);
+    upsertRec(R.rec);
     checkMedals(R.rec.id).then((fresh) => setTimeout(() => deliverAwards(fresh), 900));
   }
 }
@@ -987,7 +1091,7 @@ function flushAwards() {
 
 async function doCheckMedals(gameId) {
   if (!S.medals) S.medals = await store.getJSON('medals', {});
-  S.agg = aggregate(S.games, { hisLevel: hisLevel(), lichessRapid: S.lichess?.rapid });
+  S.agg = aggregate(S.games, { hisLevel: hisLevel(), lichessRapid: S.lichess?.rapid, puzzles: S.pz?.count || 0 });
   const fresh = [];
   for (const m of MEDALS) {
     const tier = tierOf(m, m.v(S.agg));
@@ -1145,6 +1249,337 @@ function nextAward() {
   notify('success');
 }
 
+// ---------- Плитки на главной ----------
+
+function renderTools() {
+  const set = (S.pz.set || []).filter((pid) => S.pool.has(pid));
+  const done = set.filter((p) => S.pz.res?.[p]).length;
+  const streak = S.pz.last === S.pz.day || isYesterday(S.pz.last) ? S.pz.streak || 0 : 0;
+  const days = streak ? ` · серия ${streak} ${plural(streak, 'день', 'дня', 'дней')}` : '';
+  $('#h-pz-sub').textContent = !set.length ? 'появятся после разборов'
+    : done === set.length ? `на сегодня всё ✓${days}` : `решено ${done} из ${set.length}${days}`;
+  $('#h-puzzles').classList.toggle('hot', set.length > 0 && done < set.length);
+}
+
+const isYesterday = (d) => {
+  const y = new Date(Date.now() - 864e5);
+  return d === `${y.getFullYear()}-${String(y.getMonth() + 1).padStart(2, '0')}-${String(y.getDate()).padStart(2, '0')}`;
+};
+
+// ---------- Задачи дня ----------
+
+async function initPuzzles() {
+  S.pz = (await store.getJSON('pz', {})) || {};
+  S.pzs = (await store.getJSON('pzs', [])) || [];
+  const pool = buildPool([...S.games, ...S.lgames]);
+  S.pool = new Map(pool.map((p) => [p.pid, p]));
+  const next = ensureDaily(S.pz, S.pzs, pool);
+  if (next !== S.pz) { S.pz = next; await store.setJSON('pz', S.pz); }
+}
+
+function puzzleSet() {
+  return (S.pz.set || []).filter((pid) => S.pool.has(pid));
+}
+
+async function goPuzzles() {
+  const set = puzzleSet();
+  if (!set.length) {
+    toast('Задачи появятся, когда в разобранных партиях найдутся ошибки');
+    return;
+  }
+  show('puzzle');
+  if (!cgPuzzle) {
+    cgPuzzle = Chessground($('#p-board'), {
+      coordinates: true, animation: { duration: 150 },
+      movable: { color: undefined, free: false }, premovable: { enabled: false },
+      drawable: { enabled: false, visible: true },
+    });
+  }
+  const first = set.findIndex((pid) => !S.pz.res?.[pid]);
+  openPuzzle(first < 0 ? 0 : first);
+}
+
+function openPuzzle(i) {
+  const set = puzzleSet();
+  const pid = set[i];
+  const p = S.pool.get(pid);
+  const r = S.pz.res?.[pid];
+  S.P = { i, n: set.length, pid, p, state: r ? 'done' : 'ask', sol: null };
+  $('#p-done').hidden = true;
+  $('#p-main').hidden = false;
+  cgPuzzle.set({ orientation: p.color === 'w' ? 'white' : 'black' });
+  renderPuzzle();
+}
+
+function renderPuzzle() {
+  const P = S.P;
+  const { p } = P;
+  $('#p-count').hidden = false;
+  $('#p-count').textContent = `${P.i + 1} из ${P.n}`;
+  const date = new Date(p.date).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' });
+  $('#p-src').textContent = p.src === 'lichess'
+    ? `Из твоей партии на Lichess против ${p.opp?.name || 'соперника'}${p.opp?.rating ? ' (' + p.opp.rating + ')' : ''}, ${date}`
+    : `Из твоей партии с ботом «${levelOf(p.level || 1).name}», ${date}`;
+  const c = new Chess(p.fen);
+  const ask = P.state === 'ask';
+  cgPuzzle.set({
+    fen: p.fen,
+    turnColor: cgColor(c.turn()),
+    lastMove: undefined,
+    check: c.inCheck() ? cgColor(c.turn()) : false,
+    movable: ask
+      ? { color: cgColor(p.color), dests: dests(c), free: false, showDests: true, events: { after: onPuzzleBoardMove } }
+      : { color: undefined, dests: new Map() },
+  });
+  const best = sanOfUci(p.fen, p.best);
+  const arrow = (u, brush) => ({ orig: u.slice(0, 2), dest: u.slice(2, 4), brush });
+  let info = '';
+  const shapes = [];
+  if (ask) {
+    info = `<b>Твой ход.</b> В партии здесь было ${esc(p.san)}, и шансы упали с ${Math.round(p.before)}% до ${Math.round(p.after)}%. Найди ход сильнее.`;
+  } else if (P.state === 'solved') {
+    shapes.push(arrow(p.best, 'green'));
+    info = P.sol.kind === 'exact'
+      ? `<b class="ok">Верно!</b> ${esc(P.sol.san)} — сильнейший ход. Шансы остались бы ${Math.round(p.before)}%.`
+      : `<b class="ok">Тоже отличный ход!</b> ${esc(P.sol.san)} сохраняет позицию. Движок предпочёл бы ${esc(best)}.`;
+  } else {
+    shapes.push(arrow(p.best, 'green'), arrow(p.played, 'red'));
+    const r = S.pz.res?.[P.pid];
+    info = `${r === 'ok' ? '<b class="ok">Решена.</b> ' : ''}Сильнее было <b>${esc(best)}</b> (зелёная стрелка), в партии — ${esc(p.san)} (красная).`;
+  }
+  cgPuzzle.setAutoShapes(shapes);
+  $('#p-info').innerHTML = info;
+  $('#p-show').hidden = !ask;
+  $('#p-next').textContent = ask ? 'Пропустить' : P.i + 1 < P.n ? 'Следующая' : 'Готово';
+}
+
+async function onPuzzleBoardMove(orig, dest) {
+  const P = S.P;
+  if (!P || P.state !== 'ask') return;
+  cgPuzzle.set({ movable: { color: undefined, dests: new Map() } });
+  $('#p-info').innerHTML = 'Проверяю…';
+  const r = await judgeMove(analyst, P.p, orig, dest);
+  if (S.P !== P || P.state !== 'ask') return;
+  if (r.kind === 'exact' || r.kind === 'good') {
+    P.state = 'solved';
+    P.sol = r;
+    notify('success');
+    recordPuzzle(P.pid, 'ok');
+    renderPuzzle();
+    return;
+  }
+  const text = r.kind === 'played' ? `${r.san} — это ход из партии. Попробуй другой.`
+    : r.kind === 'bad' ? `${r.san} — не то, шансы были бы ${Math.round(r.after)}%. Попробуй ещё.` : '';
+  if (text) { notify('error'); $('#p-info').innerHTML = `<b>${esc(text)}</b>`; }
+  setTimeout(() => { if (S.P === P && P.state === 'ask') renderPuzzle(); }, text ? 1100 : 0);
+}
+
+function showPuzzleAnswer() {
+  const P = S.P;
+  if (!P || P.state !== 'ask') return;
+  P.state = 'done';
+  recordPuzzle(P.pid, 'peek');
+  renderPuzzle();
+}
+
+async function recordPuzzle(pid, kind) {
+  S.pz = markResult(S.pz, pid, kind);
+  if (kind === 'ok' && !S.pzs.includes(pid)) S.pzs = [pid, ...S.pzs].slice(0, 200);
+  await store.setJSON('pz', S.pz);
+  if (kind === 'ok') {
+    await store.setJSON('pzs', S.pzs);
+    deliverAwards(await checkMedals(null));
+  }
+}
+
+function nextPuzzle() {
+  const P = S.P;
+  if (!P) return;
+  if (P.i + 1 < P.n) { openPuzzle(P.i + 1); return; }
+  // итог дня
+  const set = puzzleSet();
+  const ok = set.filter((pid) => S.pz.res?.[pid] === 'ok').length;
+  const left = set.filter((pid) => !S.pz.res?.[pid]).length;
+  const streak = S.pz.streak || 0;
+  $('#p-main').hidden = true;
+  $('#p-count').hidden = true;
+  $('#p-done').hidden = false;
+  $('#p-done').innerHTML = left
+    ? `<div class="card"><b>Осталось задач: ${left}.</b><p class="muted">Вернись к ним, когда будет минутка.</p></div>
+       <button class="btn primary big" id="p-again">К нерешённым</button><button class="btn big" id="p-home">На главную</button>`
+    : `<div class="card center"><div class="done-mark">✓</div><b>На сегодня всё!</b>
+       <p class="muted">Решено самостоятельно: ${ok} из ${set.length}. Серия: ${streak} ${plural(streak, 'день', 'дня', 'дней')}.<br>Завтра будут новые задачи из твоих партий.</p></div>
+       <button class="btn primary big" id="p-home">На главную</button>`;
+  $('#p-home').onclick = goHome;
+  if ($('#p-again')) $('#p-again').onclick = () => openPuzzle(set.findIndex((pid) => !S.pz.res?.[pid]));
+}
+
+// ---------- Партии с Lichess ----------
+
+async function ensureLgList() {
+  if (!S.lgList) S.lgList = await fetchGames(100);
+  return S.lgList;
+}
+
+async function goLichess() {
+  S.review = null;
+  show('lichess');
+  $('#l-note').textContent = `Ник ${LICHESS_NICK}. Нажми на партию, и приложение её разберёт, как партии с ботом.`;
+  if (!S.lgList) $('#l-list').innerHTML = '<p class="muted">Загружаю партии с Lichess, это до 10 секунд…</p>';
+  try { await ensureLgList(); } catch {
+    $('#l-list').innerHTML = '<p class="muted">Не получилось загрузить партии с Lichess. Проверь интернет и попробуй ещё раз.</p>';
+    return;
+  }
+  if (currentScreen !== 'lichess') return;
+  const list = S.lgList.slice(0, 40);
+  if (!list.length) { $('#l-list').innerHTML = '<p class="muted">На Lichess пока нет партий.</p>'; return; }
+  $('#l-list').innerHTML = list.map((g) => {
+    const r = { win: ['В', 'win'], loss: ['П', 'loss'], draw: ['Н', 'draw'] }[g.result];
+    const done = S.lgames.find((x) => x.id === g.id);
+    const date = new Date(g.date).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' });
+    return `<button class="game-item" data-id="${g.id}">
+      <span class="res ${r[1]}">${r[0]}</span>
+      <span class="gi-main"><span><b>${esc(g.opp.name)}</b>${g.opp.rating ? ' · ' + g.opp.rating : ''} · ${esc(g.tcLabel)}</span>
+        <span class="muted small">${date} · ${g.color === 'w' ? 'белыми' : 'чёрными'} · ${esc(openingFamily(g.opening))}${done?.acc != null ? ' · <b>точность ' + done.acc + '%</b>' : ''}</span></span>
+      <span class="chev">›</span></button>`;
+  }).join('');
+  document.querySelectorAll('#l-list .game-item').forEach((b) => {
+    b.onclick = () => {
+      const g = S.lgames.find((x) => x.id === b.dataset.id) || S.lgList.find((x) => x.id === b.dataset.id);
+      if (g) openReview(g);
+    };
+  });
+}
+
+// ---------- Моя игра ----------
+
+const tcBase = (rec) => (rec.src === 'lichess' ? [rec.base, rec.inc || 0] : [tcOf(rec.tc).base, tcOf(rec.tc).inc]);
+const pct = (x) => Math.round(x * 100);
+const num = (x) => String(x).replace('.', ',');
+
+async function goInsights() {
+  S.review = null;
+  show('insights');
+  $('#i-body').innerHTML = '<p class="muted">Собираю картину…</p>';
+  try { await ensureLgList(); } catch {}
+  if (currentScreen === 'insights') renderInsights();
+}
+
+function renderInsights() {
+  const honest = S.games.filter((g) => g.mode === 'honest');
+  const analysed = [...honest, ...S.lgames];
+  const ph = phaseStats(analysed, tcBase);
+  const lg = S.lgList || [];
+  const cs = castleStats([...lg, ...honest]);
+  const op = openingStats(lg);
+  const cl = clockLeft([...lg.filter((g) => g.speed === 'rapid' || g.speed === 'classical'), ...honest], tcBase);
+  const out = [];
+
+  // Главное — до трёх выводов
+  const tips = [];
+  const phases = [['open', 'дебюте'], ['mid', 'середине партии'], ['end', 'эндшпиле']].filter(([k]) => ph[k].moves >= 30);
+  if (phases.length >= 2) {
+    const worst = phases.reduce((a, b) => (ph[b[0]].err10 > ph[a[0]].err10 ? b : a));
+    tips.push(`Больше всего ошибок в ${worst[1]}: в среднем ${num(ph[worst[0]].err10)} ошибки или зевка на каждые 10 ходов.`);
+  }
+  if (ph.low.moves >= 15 && ph.norm.moves >= 15 && ph.low.err10 > ph.norm.err10 * 1.4) {
+    tips.push(`Когда на часах меньше минуты, ошибок становится в ${(ph.low.err10 / Math.max(0.1, ph.norm.err10)).toFixed(1)} раза больше.`);
+  }
+  if (cl && cl.share > 0.3) {
+    tips.push(`В долгих партиях у тебя в конце остаётся в среднем ${pct(cl.share)}% времени. Его можно потратить на проверку ходов.`);
+  }
+  if (cs.nNo >= 5 && cs.nYes >= 5 && cs.scoreYes - cs.scoreNo >= 0.1) {
+    tips.push(`С рокировкой до 10-го хода ты набираешь ${pct(cs.scoreYes)}% очков, без неё — ${pct(cs.scoreNo)}%.`);
+  }
+  const vsD4 = op.b.find((r) => /ферзев|Queen|Лондон|Колле|Индийск/i.test(r.name) && r.n >= 3 && r.score < 0.5);
+  const weakB = op.b.find((r) => r.n >= 4 && r.score <= 0.45 && r !== vsD4);
+  if (vsD4) tips.push(`Чёрными против 1.d4 (${vsD4.name}) ты набираешь ${pct(vsD4.score)}% очков: ${vsD4.w} ${plural(vsD4.w, 'победа', 'победы', 'побед')}, ${vsD4.d} ${plural(vsD4.d, 'ничья', 'ничьи', 'ничьих')}, ${vsD4.l} ${plural(vsD4.l, 'поражение', 'поражения', 'поражений')}.`);
+  if (weakB) tips.push(`Ещё чёрными слабее всего: ${weakB.name} — ${pct(weakB.score)}% очков.`);
+  if (tips.length) {
+    out.push(`<div class="card"><div class="key-title">Главное</div><ul class="tips">${tips.slice(0, 4).map((t) => `<li>${esc(t)}</li>`).join('')}</ul>
+      ${vsD4 ? '<button class="btn primary big" id="i-train">Потренировать дебют против 1.d4</button>' : ''}</div>`);
+  }
+
+  // Фазы
+  const enough = (b) => b.moves >= 20;
+  const prow = (t, b) => `<div class="srow"><span>${t}</span><b>${enough(b) ? b.acc + '%' : '—'}</b><span class="muted">${enough(b) ? num(b.err10) + ' на 10 ходов' : 'мало данных'}</span></div>`;
+  if (ph.games) {
+    out.push(`<div class="card"><div class="key-title">По этапам партии</div>
+      <div class="srow head"><span></span><span>точность</span><span>ошибки и зевки</span></div>
+      ${prow('Дебют (1–10)', ph.open)}${prow('Середина', ph.mid)}${prow('Эндшпиль', ph.end)}
+      <p class="muted small">По ${ph.games} ${plural(ph.games, 'разобранной партии', 'разобранным партиям', 'разобранным партиям')}: честные с ботом и с Lichess.</p></div>`);
+    if (ph.low.moves || ph.norm.moves) {
+      out.push(`<div class="card"><div class="key-title">Время на часах</div>
+        <div class="srow head"><span></span><span>точность</span><span>ошибки и зевки</span></div>
+        ${prow('Больше минуты', ph.norm)}${prow('Меньше минуты', ph.low)}
+        ${cl ? `<p class="muted small">В конце долгой партии в среднем остаётся ${pct(cl.share)}% времени.</p>` : ''}</div>`);
+    }
+  }
+
+  // Рокировка
+  if (cs.n) {
+    out.push(`<div class="card"><div class="key-title">Рокировка</div>
+      <p>До 10-го хода — в ${cs.yes} из ${cs.n} партий (${pct(cs.yes / cs.n)}%).</p>
+      ${cs.nYes && cs.nNo ? `<div class="srow"><span>С рокировкой</span><b>${pct(cs.scoreYes)}%</b><span class="muted">очков</span></div>
+      <div class="srow"><span>Без неё</span><b>${pct(cs.scoreNo)}%</b><span class="muted">очков</span></div>` : ''}</div>`);
+  }
+
+  // Дебюты
+  const orow = (r) => `<div class="orow"><span class="on">${esc(r.name)}</span><span class="muted small">${r.w} / ${r.d} / ${r.l}</span>
+    <span class="obar"><i style="width:${pct(r.score)}%"></i></span><b>${pct(r.score)}%</b></div>`;
+  if (lg.length) {
+    out.push(`<div class="card"><div class="key-title">Дебюты на Lichess</div>
+      <p class="muted small">Последние ${lg.length} ${plural(lg.length, 'партия', 'партии', 'партий')}: победы / ничьи / поражения и процент очков.</p>
+      ${op.w.length ? `<h3>Белыми</h3>${op.w.slice(0, 6).map(orow).join('')}` : ''}
+      ${op.b.length ? `<h3>Чёрными</h3>${op.b.slice(0, 6).map(orow).join('')}` : ''}</div>`);
+  }
+
+  // Разобрать ещё
+  const todo = lg.filter((g) => !S.lgames.some((x) => x.id === g.id) && g.speed !== 'bullet');
+  if (todo.length) {
+    out.push(`<div class="card"><div class="key-title">Больше данных</div>
+      <p class="muted small">Этапы партии и задачи дня считаются по разобранным партиям. Можно разобрать сразу несколько последних партий с Lichess — это займёт пару минут, экран не закрывай.</p>
+      <button class="btn big" id="i-batch">${S.batch ? 'Разбираю…' : 'Разобрать 5 партий с Lichess'}</button>
+      <div class="progress" id="i-prog" ${S.batch ? '' : 'hidden'}><div class="bar"><div></div></div><span></span></div></div>`);
+  }
+  if (!out.length) out.push('<p class="muted">Пока мало данных. Сыграй и разбери несколько партий — здесь появится картина твоей игры.</p>');
+  $('#i-body').innerHTML = out.join('');
+  if ($('#i-train')) $('#i-train').onclick = startOpening;
+  if ($('#i-batch')) $('#i-batch').onclick = () => batchAnalyse(todo.slice(0, 5));
+}
+
+// Разбирает несколько партий с Lichess подряд, пока открыт экран «Моя игра»
+async function batchAnalyse(list) {
+  if (S.batch || !list.length) return;
+  const B = (S.batch = { done: 0 });
+  $('#i-batch').textContent = 'Разбираю…';
+  $('#i-batch').disabled = true;
+  const prog = $('#i-prog');
+  prog.hidden = false;
+  const stop = () => currentScreen !== 'insights' || S.batch !== B;
+  for (let k = 0; k < list.length; k++) {
+    const rec = { ...list[k] };
+    const setP = (p) => {
+      if (stop()) return;
+      $('#i-prog .bar div').style.width = ((k + p) / list.length) * 100 + '%';
+      $('#i-prog span').textContent = `Партия ${k + 1} из ${list.length}…`;
+    };
+    const res = await analyzeGame(analyst, rec.uci, setP, stop);
+    if (!res) break;
+    rec.evals = res.evals;
+    rec.bests = res.bests;
+    const sum = summarize(rec.uci, res.evals, res.bests, rec.color);
+    rec.acc = sum.me.accuracy;
+    rec.oppAcc = sum.opp.accuracy;
+    rec.errors = [sum.me.blunders, sum.me.mistakes, sum.me.inaccuracies];
+    await store.saveGame(rec);
+    upsertRec(rec);
+  }
+  S.batch = null;
+  await initPuzzles(); // новые ошибки — новые задачи
+  if (currentScreen === 'insights') renderInsights();
+}
+
 // ---------- Превращение пешки ----------
 
 function askPromotion(color) {
@@ -1198,9 +1633,16 @@ async function main() {
     if (e.key === 'ArrowLeft') goPly(S.review.ply - 1);
     if (e.key === 'ArrowRight') goPly(S.review.ply + 1);
   });
-  $('#r-home').onclick = goHome;
+  $('#r-home').onclick = () => (S.review?.rec.src === 'lichess' ? goLichess() : goHome());
+  $('#h-puzzles').onclick = goPuzzles;
+  $('#h-lichess').onclick = goLichess;
+  $('#h-opening').onclick = startOpening;
+  $('#h-insights').onclick = goInsights;
+  $('#p-show').onclick = showPuzzleAnswer;
+  $('#p-next').onclick = nextPuzzle;
   $('#r-rematch').onclick = async () => {
     const rec = S.review.rec;
+    if (rec.mode === 'opening') return startOpening();
     // реванш — другим цветом
     startNew({ color: rec.color === 'w' ? 'b' : 'w', level: rec.level, tc: rec.tc, mode: rec.mode });
   };
