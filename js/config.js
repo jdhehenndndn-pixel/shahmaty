@@ -28,6 +28,9 @@ export const LEVELS = [
 // Ник на Lichess: по его рейтингу в рапиде приложение само отмечает «≈ твой уровень»
 export const LICHESS_NICK = 'Khaikin_Ruslan';
 
+// Рейтинг в рапиде на момент подарка — от него считается медалька «Рейтинг на Lichess»
+export const LICHESS_BASE = 1147;
+
 // Уровень «≈ твой уровень», если Lichess недоступен
 export const HIS_LEVEL = 4;
 

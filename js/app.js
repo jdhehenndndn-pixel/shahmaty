@@ -4,13 +4,14 @@ import { Engine } from './engine.js';
 import * as store from './storage.js';
 import { WELCOME, LEVELS, HIS_LEVEL, TIME_CONTROLS, LICHESS_NICK, DEFAULT_TC } from './config.js';
 import { winPct, toWhite, terminalEval, replay, analyzeGame, summarize, CLASS_INFO } from './analysis.js';
+import { MEDALS, GROUPS, aggregate, gameFacts, findOnlyMoves, tierOf, medalClass, tierLabel } from './medals.js';
 
 const tg = window.Telegram?.WebApp?.initData ? window.Telegram.WebApp : null;
 const $ = (s, r = document) => r.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
-const S = { setup: null, game: null, review: null, games: [], lichess: null };
+const S = { setup: null, game: null, review: null, games: [], lichess: null, medals: null, agg: null };
 let opp, analyst, cgGame, cgReview, tickTimer, liveTok = 0, currentScreen = '';
 
 // ---------- Telegram и навигация ----------
@@ -65,6 +66,7 @@ function show(id) {
 }
 
 function onBack() {
+  if (!$('#m-sheet').hidden) { $('#m-sheet').hidden = true; return; }
   if (currentScreen === 'game') leaveGame();
   else goHome();
 }
@@ -101,7 +103,12 @@ async function refreshLichess() {
       blitz: p.blitz?.rating, puzzle: p.puzzle?.rating, ts: Date.now(),
     };
     store.setJSON('lichess', S.lichess);
-    if (currentScreen === 'home') renderStats();
+    if (currentScreen === 'home') {
+      renderStats();
+      const fresh = await checkMedals(null); // вдруг вырос рейтинг
+      renderMedalCard();
+      if (fresh.length) showAwards(fresh);
+    }
   } catch {}
 }
 
@@ -137,6 +144,16 @@ async function goHome() {
   S.games = await store.loadGames();
   renderStats();
   renderList();
+  // у старых партий досчитываем факты для медалек (без движка, это быстро)
+  for (const g of S.games) {
+    if (g.f) continue;
+    const sum = g.evals && g.bests && g.evals.length === g.uci.length + 1 ? summarize(g.uci, g.evals, g.bests, g.color) : null;
+    g.f = gameFacts(g, sum, 0);
+    store.saveGame(g);
+  }
+  const fresh = await checkMedals(null);
+  renderMedalCard();
+  if (fresh.length && currentScreen === 'home') showAwards(fresh);
 }
 
 function statsFor(list) {
@@ -660,12 +677,20 @@ async function runAnalysis(R) {
   rec.acc = sum.me.accuracy;
   rec.oppAcc = sum.opp.accuracy;
   rec.errors = [sum.me.blunders, sum.me.mistakes, sum.me.inaccuracies];
+  // для медальки «Единственный ход» движок ещё раз смотрит его лучшие ходы
+  if (S.review === R) prog.querySelector('span').textContent = 'Ищу сильные ходы…';
+  const only = rec.mode === 'honest' ? await findOnlyMoves(analyst, rec, sum, () => S.review !== R) : 0;
+  if (only === null) return;
+  rec.f = gameFacts(rec, sum, only);
   await store.saveGame(rec);
   const i = S.games.findIndex((g) => g.id === rec.id);
   if (i >= 0) S.games[i] = rec;
+  else S.games.unshift(rec);
   if (S.review !== R) return;
   prog.hidden = true;
   computeSummary(R);
+  const fresh = await checkMedals(rec.id);
+  if (fresh.length && S.review === R) showAwards(fresh);
 }
 
 function computeSummary(R) {
@@ -781,9 +806,14 @@ function puzzleSolved(R, san, exact) {
   R.solvedSan = san;
   R.solvedExact = exact;
   notify('success');
-  R.rec.solved = true; // пригодится для ачивок
+  const first = !R.rec.solved;
+  R.rec.solved = true; // для медалек «Ученик» и «Детектив»
   store.saveGame(R.rec);
   renderReviewPos();
+  if (first) {
+    if (!S.games.some((g) => g.id === R.rec.id)) S.games.unshift(R.rec);
+    checkMedals(R.rec.id).then((fresh) => { if (fresh.length) setTimeout(() => showAwards(fresh), 900); });
+  }
 }
 
 // Если доска уехала за экран — возвращаем её в поле зрения
@@ -928,6 +958,168 @@ function renderChart() {
   };
 }
 
+// ---------- Медальки ----------
+
+// Пересчитывает медальки по всем партиям; возвращает только что полученные
+async function checkMedals(gameId) {
+  if (!S.medals) S.medals = await store.getJSON('medals', {});
+  S.agg = aggregate(S.games, { hisLevel: hisLevel(), lichessRapid: S.lichess?.rapid });
+  const fresh = [];
+  for (const m of MEDALS) {
+    const tier = tierOf(m, m.v(S.agg));
+    const had = S.medals[m.id]?.tier || 0;
+    if (tier > had) {
+      S.medals[m.id] = { tier, date: Date.now(), game: gameId };
+      fresh.push({ m, tier });
+    }
+  }
+  if (fresh.length) await store.setJSON('medals', S.medals);
+  return fresh;
+}
+
+const earnedTier = (m) => S.medals?.[m.id]?.tier || 0;
+const medalHtml = (m, tier, size = '') =>
+  `<div class="medal ${size} ${medalClass(m, tier)} ${m.icon.length > 1 ? 'txt' : ''}">${esc(m.icon)}</div>`;
+const tierDots = (m, tier) => m.t.length > 1
+  ? `<div class="tiers">${m.t.map((_, i) => `<i class="${i < tier ? ['b', 's', 'g'][i] : ''}"></i>`).join('')}</div>`
+  : '';
+const earnedCount = () => MEDALS.filter((m) => earnedTier(m) > 0).length;
+
+// Медалька, до которой ближе всего (по счётным медалькам)
+function nearestMedal() {
+  if (!S.agg) return null;
+  let best = null;
+  for (const m of MEDALS) {
+    const tier = earnedTier(m);
+    if (!m.prog || tier >= m.t.length) continue;
+    const v = m.v(S.agg);
+    const next = m.t[tier];
+    const ratio = v / next;
+    if (v > 0 && (!best || ratio > best.ratio)) best = { m, v, next, ratio };
+  }
+  return best;
+}
+
+function renderMedalCard() {
+  const box = $('#h-medals');
+  const got = MEDALS.filter((m) => earnedTier(m) > 0)
+    .sort((a, b) => S.medals[b.id].date - S.medals[a.id].date).slice(0, 4);
+  const n = earnedCount();
+  const near = nearestMedal();
+  const hint = near
+    ? `Ближе всего: <b>«${esc(near.m.name)}»</b> — ${esc(near.m.prog(near.v, near.next))}.`
+    : n ? 'Загляни, какие ещё можно получить.' : 'Сыграй первую честную партию, и придёт первая медалька.';
+  box.innerHTML = `
+    <div class="medal-strip">
+      <div class="icons">${got.length ? got.map((m) => medalHtml(m, earnedTier(m), 'sm')).join('') : medalHtml(MEDALS[0], 0, 'sm')}</div>
+      <div class="txt"><b>Медальки · ${n} из ${MEDALS.length}</b>
+        <div class="pbar"><div style="width:${(n / MEDALS.length) * 100}%"></div></div></div>
+      <span class="chev">›</span>
+    </div>
+    <div class="next-hint">${hint}</div>`;
+}
+
+function goMedals() {
+  const n = earnedCount();
+  $('#m-count').textContent = `${n} из ${MEDALS.length}`;
+  $('#m-bar').style.width = (n / MEDALS.length) * 100 + '%';
+  $('#m-groups').innerHTML = GROUPS.map(([g, title]) => `
+    <div class="m-group"><h2>${title}</h2><div class="m-grid">
+      ${MEDALS.filter((m) => m.g === g).map((m) => {
+        const tier = earnedTier(m);
+        const v = S.agg ? m.v(S.agg) : 0;
+        let ds;
+        if (tier) {
+          ds = tier < m.t.length && m.prog ? esc(m.prog(v, m.t[tier])) : new Date(S.medals[m.id].date).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' });
+        } else if (m.prog && v > 0) {
+          ds = `<div class="pbar"><div style="width:${Math.min(100, (v / m.t[0]) * 100)}%"></div></div>${esc(m.prog(v, m.t[0]))}`;
+        } else {
+          ds = esc(m.desc(0));
+        }
+        return `<button class="m-card ${tier ? '' : 'locked'}" data-id="${m.id}">
+          ${medalHtml(m, tier)}<div class="nm">${esc(m.name)}</div>${tierDots(m, tier)}<div class="ds">${ds}</div></button>`;
+      }).join('')}
+    </div></div>`).join('');
+  document.querySelectorAll('#m-groups .m-card').forEach((b) => {
+    b.onclick = () => openMedalSheet(MEDALS.find((m) => m.id === b.dataset.id));
+  });
+  show('medals');
+}
+
+function openMedalSheet(m) {
+  const tier = earnedTier(m);
+  const info = S.medals?.[m.id];
+  const v = S.agg ? m.v(S.agg) : 0;
+  const game = info?.game && S.games.find((g) => g.id === info.game);
+  let html = `${medalHtml(m, tier, 'lg')}<h3>${esc(m.name)}${tierLabel(m, tier)}</h3>
+    <p>${esc(m.desc(Math.max(0, tier - 1)))}</p>${tierDots(m, tier)}`;
+  if (tier) {
+    const date = new Date(info.date).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' });
+    html += `<p class="when">Получена ${date}${game ? ' · <a href="#" id="ms-game">открыть партию</a>' : ''}</p>`;
+  }
+  if (tier < m.t.length && tier > 0) html += `<p class="when">Дальше: ${esc(m.desc(tier))}</p>`;
+  if (tier < m.t.length && m.prog && v > 0) html += `<p class="when">${esc(m.prog(v, m.t[tier]))}</p>`;
+  $('#m-sheet .sheet').innerHTML = html;
+  $('#m-sheet').hidden = false;
+  haptic('light');
+  const link = $('#ms-game');
+  if (link) link.onclick = (e) => { e.preventDefault(); $('#m-sheet').hidden = true; openReview(game); };
+}
+
+// ----- Окно «Новая медалька» -----
+
+const awardQueue = [];
+let awardShowing = false;
+
+function showAwards(list) {
+  if (list.length > 3) awardQueue.push({ combo: list });
+  else awardQueue.push(...list);
+  if (!awardShowing) nextAward();
+}
+
+function nextAward() {
+  const a = awardQueue.shift();
+  const box = $('#award');
+  if (!a) { awardShowing = false; box.hidden = true; return; }
+  awardShowing = true;
+  const card = box.querySelector('.award-card');
+  const more = awardQueue.reduce((s, x) => s + (x.combo ? x.combo.length : 1), 0);
+  if (a.combo) {
+    card.querySelector('.kicker').textContent = 'Новые медальки';
+    card.querySelector('.award-stage').innerHTML = `<div class="rays"></div><div class="combo">${a.combo.slice(0, 6).map(({ m, tier }, i) =>
+      `<span style="animation-delay:${0.1 + i * 0.12}s">${medalHtml(m, tier)}</span>`).join('')}</div>`;
+    card.querySelector('h2').textContent = `Сразу ${a.combo.length} ${plural(a.combo.length, 'медалька', 'медальки', 'медалек')}!`;
+    card.querySelector('p').textContent = 'За уже сыгранные партии. Все они в разделе «Медальки».';
+    card.querySelector('.btn').textContent = 'Посмотреть';
+    card.querySelector('.btn').onclick = () => { box.hidden = true; awardShowing = false; awardQueue.length = 0; goMedals(); };
+  } else {
+    const { m, tier } = a;
+    card.querySelector('.kicker').textContent = 'Новая медалька';
+    card.querySelector('.award-stage').innerHTML = `<div class="rays"></div>${medalHtml(m, tier, 'xl shine')}`;
+    card.querySelector('h2').textContent = m.name + tierLabel(m, tier);
+    card.querySelector('p').textContent = m.desc(tier - 1);
+    card.querySelector('.btn').textContent = 'Ура!';
+    card.querySelector('.btn').onclick = nextAward;
+  }
+  card.querySelector('.count').textContent = more ? `и ещё ${more} →` : '';
+  card.classList.remove('play');
+  void card.offsetWidth; // перезапуск анимации
+  card.classList.add('play');
+  const conf = card.querySelector('.confetti');
+  conf.innerHTML = '';
+  const colors = ['#BE9A48', '#EBD394', '#A8AEB3', '#A0704A', '#8FAE8A', '#C2B49A'];
+  for (let i = 0; i < 26; i++) {
+    const s = document.createElement('i');
+    s.style.left = Math.random() * 100 + '%';
+    s.style.background = colors[i % colors.length];
+    s.style.animationDelay = 0.5 + Math.random() * 0.6 + 's';
+    s.style.animationDuration = 1.4 + Math.random() * 0.9 + 's';
+    conf.appendChild(s);
+  }
+  box.hidden = false;
+  notify('success');
+}
+
 // ---------- Превращение пешки ----------
 
 function askPromotion(color) {
@@ -956,6 +1148,8 @@ async function main() {
   $('#w-go').onclick = async () => { await store.set('welcomed', '1'); goHome(); };
   $('#h-letter').onclick = showWelcome;
   $('#h-theme').onclick = toggleTheme;
+  $('#h-medals').onclick = goMedals;
+  $('#m-sheet').onclick = (e) => { if (e.target.id === 'm-sheet') $('#m-sheet').hidden = true; };
   syncThemeToggle();
   $('#h-new').onclick = goSetup;
   $('#h-continue').onclick = async () => {

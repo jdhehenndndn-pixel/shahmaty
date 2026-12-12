@@ -246,3 +246,105 @@ cg-board square.check { background: radial-gradient(ellipse at center, rgba(229,
 .promo-btn { width: 64px; height: 64px; background: var(--board-light); border-radius: 10px; border: 0; cursor: pointer; }
 .promo-btn piece { position: static !important; display: block; width: 100% !important; height: 100% !important; }
 .toast { position: fixed; left: 50%; bottom: 30px; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 12px; z-index: 60; }
+
+/* ===================== Медальки ===================== */
+.card.clickable { cursor: pointer; }
+.medal {
+  --m1: var(--accent); --m2: var(--accent); --rim: var(--accent2);
+  position: relative; width: 60px; height: 60px; border-radius: 50%; flex: none;
+  display: grid; place-items: center; font-size: 28px; line-height: 1; color: #fff; font-weight: 700;
+  background: radial-gradient(circle at 34% 28%, var(--m1), var(--m2) 70%);
+  box-shadow: inset 0 0 0 3px var(--rim), inset 0 -4px 8px rgba(0,0,0,.18), 0 2px 6px var(--shadow);
+  text-shadow: 0 1px 2px rgba(0,0,0,.25); overflow: hidden;
+}
+.medal.txt { font-size: 19px; }
+.medal.bronze { --m1: #D2A57C; --m2: #A0704A; --rim: #7E5536; }
+.medal.silver { --m1: #E4E6E8; --m2: #A8AEB3; --rim: #7F868C; color: #3c4247; text-shadow: none; }
+.medal.gold   { --m1: #EBD394; --m2: #BE9A48; --rim: #8E7130; color: #4a3a12; text-shadow: none; }
+.medal.plain  { --m1: var(--accent); --m2: var(--accent2); --rim: var(--accent2); color: var(--accent-ink); }
+.medal.locked { background: var(--card2); box-shadow: inset 0 0 0 2px var(--line); color: var(--line); text-shadow: none; }
+.medal.sm { width: 38px; height: 38px; font-size: 18px; }
+.medal.sm.txt { font-size: 12px; }
+.medal.lg { width: 96px; height: 96px; font-size: 46px; }
+.medal.lg.txt { font-size: 30px; }
+.medal.xl { width: 128px; height: 128px; font-size: 60px; }
+.medal.xl.txt { font-size: 40px; }
+
+.pbar { height: 5px; background: var(--card2); border-radius: 3px; overflow: hidden; margin-top: 5px; }
+.pbar > div { height: 100%; background: var(--accent); border-radius: 3px; transition: width .4s; }
+
+/* карточка на главной */
+.medal-strip { display: flex; align-items: center; gap: 10px; }
+.medal-strip .icons { display: flex; }
+.medal-strip .icons .medal { margin-right: -8px; box-shadow: inset 0 0 0 2px var(--rim), 0 0 0 2px var(--card); }
+.medal-strip .icons .medal.locked { box-shadow: inset 0 0 0 2px var(--line), 0 0 0 2px var(--card); }
+.medal-strip .txt { flex: 1; margin-left: 10px; }
+.medal-strip b { display: block; }
+.next-hint { font-size: 12.5px; color: var(--muted); margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+
+/* экран медалек */
+.m-head { display: flex; align-items: baseline; justify-content: space-between; margin: 6px 0 4px; }
+.m-group h2 { margin-top: 20px; }
+.m-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.m-card {
+  background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 10px 6px 9px;
+  display: flex; flex-direction: column; align-items: center; text-align: center; gap: 6px;
+  cursor: pointer; color: var(--text); font: inherit;
+}
+.m-card .nm { font-size: 12.5px; font-weight: 700; line-height: 1.2; }
+.m-card .ds { font-size: 11px; color: var(--muted); line-height: 1.25; width: 100%; }
+.m-card .ds .pbar { width: 80%; margin: 0 auto 4px; }
+.m-card.locked .nm { color: var(--muted); }
+.tiers { display: flex; gap: 4px; justify-content: center; }
+.tiers i { width: 7px; height: 7px; border-radius: 50%; box-sizing: border-box; border: 1.5px solid var(--line); }
+.tiers i.b, .tiers i.s, .tiers i.g { border: 0; }
+.tiers i.b { background: #A0704A; } .tiers i.s { background: #A8AEB3; } .tiers i.g { background: #BE9A48; }
+
+/* шторка с описанием */
+.sheet-wrap { position: fixed; inset: 0; background: rgba(0,0,0,.3); z-index: 40; display: flex; align-items: flex-end; justify-content: center; }
+.sheet {
+  width: 100%; max-width: 520px; background: var(--card); border-top: 1px solid var(--line);
+  border-radius: 22px 22px 0 0; padding: 18px 20px calc(24px + env(safe-area-inset-bottom));
+  box-shadow: 0 -10px 30px var(--shadow); display: flex; flex-direction: column; align-items: center; text-align: center; gap: 8px;
+  animation: sheetIn .25s ease;
+}
+.sheet::before { content: ''; width: 40px; height: 4px; border-radius: 2px; background: var(--line); margin-bottom: 4px; }
+.sheet h3 { margin: 4px 0 0; }
+.sheet p { margin: 0; color: var(--muted); font-size: 14px; }
+.sheet .when { font-size: 13px; }
+.sheet a { color: var(--accent2); }
+@keyframes sheetIn { from { transform: translateY(100%); } }
+
+/* окно «Новая медалька» */
+.award { position: fixed; inset: 0; display: grid; place-items: center; background: rgba(20,20,18,.55); z-index: 45; padding: 20px; }
+.award-card {
+  width: 100%; max-width: 310px; background: var(--card); border-radius: 24px; padding: 24px 20px 18px; text-align: center;
+  position: relative; overflow: hidden; border: 1px solid var(--line);
+}
+.award-card .kicker { font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--accent2); }
+.award-card h2 { margin: 8px 0 4px; color: var(--text); text-transform: none; letter-spacing: 0; font-size: 21px; }
+.award-card p { margin: 0 0 14px; color: var(--muted); font-size: 14px; }
+.award-card .btn.big { margin-top: 0; }
+.award-card .count { font-size: 12.5px; color: var(--muted); margin-top: 10px; min-height: 1em; }
+.award-stage { position: relative; height: 170px; display: grid; place-items: center; }
+.award-stage .combo { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; max-width: 230px; position: relative; }
+.rays {
+  position: absolute; width: 230px; height: 230px; border-radius: 50%; opacity: .7;
+  background: repeating-conic-gradient(var(--accent-mid) 0 6deg, transparent 6deg 18deg);
+  mask: radial-gradient(circle, #000 35%, transparent 70%); -webkit-mask: radial-gradient(circle, #000 35%, transparent 70%);
+}
+.award-card.play .rays { animation: spin 14s linear infinite, raysIn .8s ease both .25s; }
+.award-card.play .award-stage > .medal,
+.award-card.play .combo > span { animation: pop .9s cubic-bezier(.2,.9,.25,1.25) both; display: inline-block; }
+.medal.shine::after {
+  content: ''; position: absolute; inset: 0; border-radius: 50%;
+  background: linear-gradient(115deg, transparent 35%, rgba(255,255,255,.65) 50%, transparent 65%);
+  transform: translateX(-120%);
+}
+.award-card.play .medal.shine::after { animation: shine 1.1s ease .85s both; }
+.confetti i { position: absolute; top: -10px; width: 6px; height: 10px; border-radius: 2px; opacity: 0; animation: fall 1.8s ease-in forwards; }
+@keyframes pop { 0% { transform: scale(.2) rotateY(180deg); opacity: 0; } 60% { transform: scale(1.12) rotateY(0); opacity: 1; } 100% { transform: scale(1); } }
+@keyframes shine { to { transform: translateX(120%); } }
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes raysIn { from { opacity: 0; transform: scale(.5); } }
+@keyframes fall { 0% { opacity: 1; transform: translateY(0) rotate(0); } 100% { opacity: 0; transform: translateY(340px) rotate(540deg); } }
