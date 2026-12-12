@@ -55,7 +55,10 @@ export function ensureDaily(state, solved, pool, traps = []) {
   // из последних ошибок, сначала — из опасной зоны
   const recent = shuffle(pool.filter((p) => !done.has(p.pid)).slice(0, 15));
   const own = [...recent.filter(inZone), ...recent.filter((p) => !inZone(p))];
-  const tr = shuffle(traps.filter((p) => !done.has(p.pid)));
+  // сначала нерешённые ловушки; когда все решены — по второму кругу, чтобы задачи дня не кончались
+  const yest = new Set(state.set || []);
+  const tr = [...shuffle(traps.filter((p) => !done.has(p.pid))),
+    ...shuffle(traps.filter((p) => done.has(p.pid) && !yest.has(p.pid)))];
   // обычно две свои ошибки и одна ловушка; если своих мало — больше ловушек
   const nOwn = Math.min(own.length, tr.length ? PER_DAY - 1 : PER_DAY);
   const fresh = [...own.slice(0, nOwn), ...tr].slice(0, PER_DAY);

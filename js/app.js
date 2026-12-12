@@ -1325,9 +1325,16 @@ function renderPuzzle() {
     : `Из твоей партии с ботом «${levelOf(p.level || 1).name}», ${date}`;
   const c = new Chess(p.fen);
   const ask = P.state === 'ask';
-  const lm = p.trap ? lastMoveOf(p.trap.moves) : undefined;
+  let lm = p.trap ? lastMoveOf(p.trap.moves) : undefined;
+  let fen = p.fen;
+  if (P.state === 'solved' && P.sol?.san) { // решённая задача: ход остаётся на доске
+    const after = new Chess(p.fen);
+    const m = after.move(P.sol.san);
+    fen = after.fen();
+    lm = [m.from, m.to];
+  }
   cgPuzzle.set({
-    fen: p.fen,
+    fen,
     turnColor: cgColor(c.turn()),
     lastMove: lm,
     check: c.inCheck() ? cgColor(c.turn()) : false,
@@ -1387,7 +1394,9 @@ async function onPuzzleBoardMove(orig, dest) {
     return;
   }
   const text = r.kind === 'played' ? `${r.san} — это ход из партии. Попробуй другой.`
-    : r.kind === 'bad' ? `${r.san} — не то, шансы были бы ${Math.round(r.after)}%. Попробуй ещё.` : '';
+    : r.kind === 'bad' ? (P.p.trap
+      ? `${r.san} — не то, ошибку соперника так не наказать. Попробуй ещё.`
+      : `${r.san} — не то: шансы упали бы с ${Math.round(P.p.before)}% до ${Math.round(r.after)}%. Попробуй ещё.`) : '';
   if (text) { notify('error'); $('#p-info').innerHTML = `<b>${esc(text)}</b>`; }
   setTimeout(() => { if (S.P === P && P.state === 'ask') renderPuzzle(); }, text ? 1100 : 0);
 }
@@ -1423,10 +1432,10 @@ function nextPuzzle() {
   $('#p-count').hidden = true;
   $('#p-done').hidden = false;
   $('#p-done').innerHTML = left
-    ? `<div class="card"><b>Осталось задач: ${left}.</b><p class="muted">Вернись к ним, когда будет минутка.</p></div>
+    ? `<div class="card"><b>Осталось задач: ${left}.</b><p class="muted">Вернись к ${left > 1 ? 'ним' : 'ней'}, когда будет минутка.</p></div>
        <button class="btn primary big" id="p-again">К нерешённым</button><button class="btn big" id="p-home">На главную</button>`
     : `<div class="card center"><div class="done-mark">✓</div><b>На сегодня всё!</b>
-       <p class="muted">Решено самостоятельно: ${ok} из ${set.length}. Серия: ${streak} ${plural(streak, 'день', 'дня', 'дней')}.<br>Завтра будут новые задачи из твоих партий.</p></div>
+       <p class="muted">Решено самостоятельно: ${ok} из ${set.length}. Серия: ${streak} ${plural(streak, 'день', 'дня', 'дней')}.<br>Завтра будут новые задачи.</p></div>
        <button class="btn primary big" id="p-home">На главную</button>`;
   $('#p-home').onclick = goHome;
   if ($('#p-again')) $('#p-again').onclick = () => openPuzzle(set.findIndex((pid) => !S.pz.res?.[pid]));
@@ -1659,7 +1668,7 @@ async function goRepertoire() {
   const groups = repGroups();
   const pctS = (x) => Math.round(x * 100) + '%';
   $('#rep-groups').innerHTML = `
-    <button class="rep-item" id="rep-d4"><b>Схема против 1.d4</b><span class="muted small">чёрными · d5, e6, Nf6, Be7, рокировка</span></button>
+    <button class="rep-item" id="rep-d4"><b>Схема против 1.d4</b><span class="muted small">чёрными · готовая схема: d5, e6, Nf6, Be7, рокировка</span></button>
     ${groups.map((g, i) => `<button class="rep-item" data-i="${i}">
       <b>${esc(g.name)}</b>
       <span class="muted small">${g.color === 'w' ? 'белыми' : 'чёрными'} · ${g.n} ${plural(g.n, 'партия', 'партии', 'партий')} · ${pctS(g.score)} очков</span>
@@ -1672,7 +1681,7 @@ async function goRepertoire() {
 function startRep(group) {
   const R = {
     group, tree: repTree(group), chess: new Chess(), uci: [],
-    stats: { strong: 0, ok: 0, err: 0 }, tries: 0, before: null, busy: false, done: false,
+    stats: { strong: 0, ok: 0, err: 0 }, errAt: [], tries: 0, before: null, busy: false, done: false,
   };
   S.rep = R;
   $('#rep-list').hidden = true;
@@ -1688,6 +1697,7 @@ function startRep(group) {
     });
   }
   cgRep.set({ orientation: group.color === 'w' ? 'white' : 'black' });
+  cgRep.setAutoShapes([]);
   repInfo(group.color === 'w'
     ? 'Ты играешь белыми, как в своих партиях. Соперник отвечает так, как тебе отвечали на Lichess.'
     : 'Ты играешь чёрными. Соперник ходит так, как с тобой играли на Lichess.');
@@ -1740,10 +1750,12 @@ async function repNext() {
       mv = u && new Chess(fen).move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] });
     }
     await sleep(350);
-    if (S.rep !== R || !mv) return;
+    if (S.rep !== R) return;
+    R.busy = false;
+    if (!mv) return repFinish(); // бот не нашёл ход — заканчиваем, а не зависаем
     c.move(mv.san);
     R.uci.push(mv.from + mv.to + (mv.promotion || ''));
-    R.busy = false;
+    cgRep.setAutoShapes([]); // стрелки относились к прошлой позиции
     repSync();
     return repNext();
   }
@@ -1794,7 +1806,7 @@ async function onRepMove(orig, dest) {
   R.busy = false;
   if (drop >= 6) { // ошибка — ход возвращается
     R.tries++;
-    if (first) R.stats.err++;
+    if (first) { R.stats.err++; R.errAt.push(myMoveNo(R)); }
     notify('error');
     let txt = `<b>${esc(mv.san)} — ошибка:</b> шансы упали бы с ${Math.round(R.before.pct)}% до ${Math.round(after)}%. Попробуй ещё.`;
     if (habit && habit[0] === mv.san) txt += `<br>Ты так играл в своих партиях (${habit[1]} ${plural(habit[1], 'раз', 'раза', 'раз')}) — вот где теряются очки.`;
@@ -1809,13 +1821,16 @@ async function onRepMove(orig, dest) {
   c.move(mv.san);
   R.uci.push(uci);
   cgRep.setAutoShapes([]);
-  if (drop < 2) {
+  const own = habit && habit[0] === mv.san; // его обычный ход в этом дебюте
+  if (drop < 2 || (own && drop < 4)) {
     if (first) R.stats.strong++;
-    repInfo(`<b class="ok">✓ ${esc(mv.san)} — сильный ход.</b>${habit && habit[0] !== mv.san ? ` В партиях ты здесь чаще играл ${esc(habit[0])}.` : ''}`);
+    repInfo(drop < 2
+      ? `<b class="ok">✓ ${esc(mv.san)} — сильный ход.</b>${habit && !own ? ` В партиях ты здесь чаще играл ${esc(habit[0])}.` : ''}`
+      : `<b class="ok">✓ ${esc(mv.san)} — твой обычный ход в этом дебюте, всё по плану.</b>`);
   } else {
     if (first) R.stats.ok++;
     cgRep.setAutoShapes([{ orig: R.before.best.slice(0, 2), dest: R.before.best.slice(2, 4), brush: 'green' }]);
-    repInfo(`<b>${esc(mv.san)} — нормально.</b> Чуть сильнее было ${esc(bestSan)} (зелёная стрелка).`);
+    repInfo(`<b>${esc(mv.san)} — нормально.</b> Чуть сильнее было ${esc(bestSan)}.`);
   }
   haptic('light');
   repSync();
@@ -1828,7 +1843,16 @@ function repFinish() {
   repSync();
   const { strong, ok, err } = R.stats;
   const total = strong + ok + err;
-  repInfo(`<b>Готово!</b> ${total} ${plural(total, 'ход', 'хода', 'ходов')}: сильных ${strong}, нормальных ${ok}, ошибок ${err}.${err ? ' Ошибки на 6–15-м ходу — ровно то место, где в партиях уходят очки. Повтори ещё раз завтра.' : ' Опасную зону прошёл чисто!'}`);
+  const at = R.errAt;
+  const inZone = at.filter((n) => n >= 6).length;
+  let tail;
+  if (!err) tail = total >= 15 ? ' Опасную зону 6–15 прошёл чисто!' : ' Ни одной ошибки!';
+  else {
+    tail = ` Ошибки на ${at.join(', ')}-м ${at.length > 1 ? 'ходах' : 'ходу'}.`;
+    tail += inZone ? ' Это опасная зона, где в партиях чаще всего уходят очки. Повтори завтра ещё раз.' : ' Повтори завтра ещё раз.';
+  }
+  repInfo(`<b>Готово!</b> ${total} ${plural(total, 'ход', 'хода', 'ходов')}: сильных ${strong}, нормальных ${ok}, ошибок ${err}.${tail}`);
+  $('#rep-score').textContent = '';
   $('#rep-end').hidden = false;
 }
 
