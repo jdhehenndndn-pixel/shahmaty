@@ -6,6 +6,19 @@
   <meta name="robots" content="noindex, nofollow">
   <title>Шахматы</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <script>
+    // Тема: светлая «Туман» или тёмная «Графит». Сначала то, что выбрал сам тумблером,
+    // иначе — как тема Telegram на телефоне. ?theme=... — только для проверки.
+    (function () {
+      var t = new URLSearchParams(location.search).get('theme') || localStorage.getItem('chess_theme');
+      if (!t) {
+        var tgw = window.Telegram && window.Telegram.WebApp;
+        var dark = tgw && tgw.initData ? tgw.colorScheme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+        t = dark ? 'graphite' : 'fog';
+      }
+      document.documentElement.dataset.theme = t;
+    })();
+  </script>
   <link rel="stylesheet" href="vendor/chessground.base.css">
   <link rel="stylesheet" href="vendor/chessground.cburnett.css">
   <link rel="stylesheet" href="style.css">
@@ -28,7 +41,12 @@
       <div class="muted small" id="h-hello"></div>
       <h1>Шахматы</h1>
     </div>
-    <button class="icon-btn" id="h-letter" title="Послание">✉</button>
+    <div class="head-actions">
+      <button class="theme-toggle" id="h-theme" role="switch" aria-checked="false" title="Светлая / тёмная тема">
+        <span class="tt-icon sun">☀</span><span class="tt-icon moon">☾</span><span class="tt-knob"></span>
+      </button>
+      <button class="icon-btn" id="h-letter" title="Послание">✉</button>
+    </div>
   </header>
   <button class="btn primary big" id="h-new">Новая партия</button>
   <button class="btn big" id="h-continue" hidden>Продолжить партию</button>

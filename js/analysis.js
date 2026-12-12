@@ -15,11 +15,11 @@ export function moveAccuracy(drop) {
 }
 
 export const CLASS_INFO = {
-  best:       { label: 'Лучший ход',  color: '#5bbf7a', sym: '★' },
-  ok:         { label: 'Хороший ход', color: '#8a92a3', sym: '' },
-  inaccuracy: { label: 'Неточность',  color: '#e8c547', sym: '?!' },
-  mistake:    { label: 'Ошибка',      color: '#ee8a3c', sym: '?' },
-  blunder:    { label: 'Зевок',       color: '#e5534b', sym: '??' },
+  best:       { label: 'Лучший ход',  color: 'var(--c-best)', sym: '★' },
+  ok:         { label: 'Хороший ход', color: 'var(--c-ok)', sym: '' },
+  inaccuracy: { label: 'Неточность',  color: 'var(--c-in)', sym: '?!' },
+  mistake:    { label: 'Ошибка',      color: 'var(--c-mi)', sym: '?' },
+  blunder:    { label: 'Зевок',       color: 'var(--c-bl)', sym: '??' },
 };
 
 export function classify(drop, isBest) {

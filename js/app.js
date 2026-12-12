@@ -20,8 +20,37 @@ function initTelegram() {
   tg.ready();
   tg.expand();
   tg.disableVerticalSwipes?.();
-  try { tg.setHeaderColor('#14171f'); tg.setBackgroundColor('#14171f'); } catch {}
+  paintTelegram();
   tg.BackButton?.onClick(onBack);
+}
+
+// Шапка и фон Telegram под цвет текущей темы
+function paintTelegram() {
+  try {
+    const bg = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();
+    tg?.setHeaderColor(bg);
+    tg?.setBackgroundColor(bg);
+  } catch {}
+}
+
+// ---------- Тумблер темы: Туман (светлая) ↔ Графит (тёмная) ----------
+
+const isDark = () => document.documentElement.dataset.theme === 'graphite';
+
+function syncThemeToggle() {
+  $('#h-theme').setAttribute('aria-checked', String(isDark()));
+}
+
+function toggleTheme() {
+  const root = document.documentElement;
+  root.classList.add('theme-anim');
+  root.dataset.theme = isDark() ? 'fog' : 'graphite';
+  localStorage.setItem('chess_theme', root.dataset.theme);
+  syncThemeToggle();
+  paintTelegram();
+  haptic('light');
+  if (currentScreen === 'review' && S.review?.sum) renderChart();
+  setTimeout(() => root.classList.remove('theme-anim'), 350);
 }
 
 const haptic = (t = 'light') => tg?.HapticFeedback?.impactOccurred?.(t);
@@ -883,15 +912,15 @@ function renderChart() {
   const area = `${line}L${W},${H}L0,${H}Z`;
   const dots = R.sum.perMove
     .filter((m) => m.mover === R.rec.color && ['mistake', 'blunder'].includes(m.cls))
-    .map((m) => `<circle cx="${x(m.ply + 1)}" cy="${y(m.ply + 1)}" r="4" fill="${CLASS_INFO[m.cls].color}" stroke="#14171f" stroke-width="1.5"/>`)
+    .map((m) => `<circle cx="${x(m.ply + 1)}" cy="${y(m.ply + 1)}" r="4" style="fill:${CLASS_INFO[m.cls].color};stroke:var(--bg)" stroke-width="1.5"/>`)
     .join('');
   svg.innerHTML = `
-    <rect x="0" y="0" width="${W}" height="${H}" fill="#1d212b"/>
-    <path d="${area}" fill="rgba(233,185,73,.28)"/>
-    <line x1="0" y1="${H / 2}" x2="${W}" y2="${H / 2}" stroke="#3a4050" stroke-dasharray="3 4"/>
-    <path d="${line}" fill="none" stroke="#e9b949" stroke-width="2"/>
+    <rect x="0" y="0" width="${W}" height="${H}" style="fill:var(--card)"/>
+    <path d="${area}" style="fill:var(--accent-mid)"/>
+    <line x1="0" y1="${H / 2}" x2="${W}" y2="${H / 2}" style="stroke:var(--line)" stroke-dasharray="3 4"/>
+    <path d="${line}" fill="none" style="stroke:var(--accent)" stroke-width="2"/>
     ${dots}
-    <line class="cursor" x1="${x(R.ply)}" y1="0" x2="${x(R.ply)}" y2="${H}" stroke="#eef0f4" stroke-width="1.5"/>`;
+    <line class="cursor" x1="${x(R.ply)}" y1="0" x2="${x(R.ply)}" y2="${H}" style="stroke:var(--text)" stroke-width="1.5"/>`;
   svg.onclick = (e) => {
     const rect = svg.getBoundingClientRect();
     const px = ((e.clientX - rect.left) / rect.width) * W;
@@ -926,6 +955,8 @@ async function main() {
 
   $('#w-go').onclick = async () => { await store.set('welcomed', '1'); goHome(); };
   $('#h-letter').onclick = showWelcome;
+  $('#h-theme').onclick = toggleTheme;
+  syncThemeToggle();
   $('#h-new').onclick = goSetup;
   $('#h-continue').onclick = async () => {
     const cur = await store.getJSON('current');
