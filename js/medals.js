@@ -96,16 +96,21 @@ export function aggregate(games, { hisLevel, lichessRapid }) {
   const any = (arr, fn) => (arr.some(fn) ? 1 : 0);
   const count = (arr, fn) => arr.filter(fn).length;
 
-  // серии
+  // серии: считаем по всем честным партиям, короткое поражение или ничья тоже прерывает
+  const allHonest = list.filter((g) => g.mode === 'honest');
+  const isShort = (g) => (g.f?.own ?? ownCount(g)) < MIN_MOVES;
   let winStreak = 0, cur = 0;
-  for (const g of honest) {
-    if (g.level < 3) continue;
-    cur = g.result === 'win' ? cur + 1 : 0;
+  for (const g of allHonest) {
+    if (g.result !== 'win') { cur = 0; continue; }
+    if (isShort(g) || g.level < 3) continue; // такая победа серию не рвёт, но и не добавляет
+    cur++;
     winStreak = Math.max(winStreak, cur);
   }
   let attention = 0; cur = 0;
-  for (const g of analysed) {
-    cur = g.f.bl === 0 ? cur + 1 : 0;
+  for (const g of allHonest) {
+    if (isShort(g)) { if (g.result !== 'win') cur = 0; continue; }
+    // неразобранная партия серию прерывает: без разбора не знаем, были ли зевки
+    cur = g.f?.acc != null && g.f.bl === 0 ? cur + 1 : 0;
     attention = Math.max(attention, cur);
   }
   // дни подряд
@@ -183,7 +188,7 @@ export const MEDALS = [
     desc: () => 'Потратить больше половины времени на часах и не сделать ни одного зевка.' },
   { id: 'attention', g: 'habits', icon: '◉', name: 'Внимательность', t: [3, 5, 10], v: (A) => A.attention,
     desc: (i) => { const n = [3, 5, 10][i]; return `${n} ${plural(n, 'партия', 'партии', 'партий')} подряд без зевков.`; },
-    prog: (v, n) => `${v} из ${n} партий подряд без зевков` },
+    prog: (v, n) => `рекорд: ${v} из ${n} партий подряд без зевков` },
   { id: 'convert', g: 'habits', icon: '➚', name: 'Дожал', t: [1], v: (A) => A.convert,
     desc: () => 'Выиграть партию с большим перевесом (шансы от 80%) и ни разу не упустить его ниже 65%.' },
   { id: 'saver', g: 'habits', icon: '⛨', name: 'Спасатель', t: [1], v: (A) => A.saver,
@@ -202,6 +207,7 @@ export const MEDALS = [
     prog: (v, n) => `сейчас +${v} из +${n}` },
 
   { id: 'sniper', g: 'skill', icon: '◎', name: 'Снайпер', t: [80, 85, 90], v: (A) => A.bestAcc,
+    near: (v, n) => Math.max(0, (v - 60) / (n - 60)), // 75 из 80 — это ещё не «почти»
     desc: (i) => `Точность ${[80, 85, 90][i]}% в одной честной партии.`,
     prog: (v, n) => `рекорд ${v}% из ${n}%` },
   { id: 'no_blunder', g: 'skill', icon: '✓', name: 'Без зевков', t: [1], v: (A) => A.noBlunder20,
@@ -225,14 +231,14 @@ export const MEDALS = [
     desc: () => 'Победить соперника на 2 уровня и больше сильнее твоего.' },
   { id: 'streak', g: 'growth', icon: '≡', name: 'Серия', t: [3, 5, 7], v: (A) => A.winStreak,
     desc: (i) => `${[3, 5, 7][i]} побед подряд (соперники с 3-го уровня).`,
-    prog: (v, n) => `${v} из ${n} побед подряд` },
+    prog: (v, n) => `рекорд: ${v} из ${n} побед подряд` },
   { id: 'detective', g: 'growth', icon: '✧', name: 'Детектив', t: [10, 25, 50], v: (A) => A.solved,
     desc: (i) => `Решить ${[10, 25, 50][i]} задач «Ты не заметил».`,
     prog: (v, n) => `${v} из ${n} задач` },
 
   { id: 'week', g: 'steady', icon: '7', name: 'Неделя', t: [7], v: (A) => A.dayStreak,
     desc: () => 'Играть 7 дней подряд, хотя бы одну честную партию в день.',
-    prog: (v, n) => `${v} из ${n} дней подряд` },
+    prog: (v, n) => `рекорд: ${v} из ${n} дней подряд` },
   { id: 'fifty', g: 'steady', icon: '50', name: 'Полсотни', t: [50], v: (A) => A.n,
     desc: () => 'Сыграть 50 честных партий.', prog: (v, n) => `${v} из ${n} партий` },
   { id: 'hundred', g: 'steady', icon: '100', name: 'Сотня', t: [100], v: (A) => A.n,

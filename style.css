@@ -262,7 +262,8 @@ cg-board square.check { background: radial-gradient(ellipse at center, rgba(229,
 .medal.silver { --m1: #E4E6E8; --m2: #A8AEB3; --rim: #7F868C; color: #3c4247; text-shadow: none; }
 .medal.gold   { --m1: #EBD394; --m2: #BE9A48; --rim: #8E7130; color: #4a3a12; text-shadow: none; }
 .medal.plain  { --m1: var(--accent); --m2: var(--accent2); --rim: var(--accent2); color: var(--accent-ink); }
-.medal.locked { background: var(--card2); box-shadow: inset 0 0 0 2px var(--line); color: var(--line); text-shadow: none; }
+.medal.locked { background: var(--card2); box-shadow: inset 0 0 0 2px var(--line); color: var(--muted); opacity: .6; text-shadow: none; }
+.m-note { margin: 8px 0 0; }
 .medal.sm { width: 38px; height: 38px; font-size: 18px; }
 .medal.sm.txt { font-size: 12px; }
 .medal.lg { width: 96px; height: 96px; font-size: 46px; }

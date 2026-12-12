@@ -107,7 +107,7 @@ async function refreshLichess() {
       renderStats();
       const fresh = await checkMedals(null); // вдруг вырос рейтинг
       renderMedalCard();
-      if (fresh.length) showAwards(fresh);
+      deliverAwards(fresh);
     }
   } catch {}
 }
@@ -153,7 +153,8 @@ async function goHome() {
   }
   const fresh = await checkMedals(null);
   renderMedalCard();
-  if (fresh.length && currentScreen === 'home') showAwards(fresh);
+  deliverAwards(fresh, true);
+  flushAwards();
 }
 
 function statsFor(list) {
@@ -677,20 +678,22 @@ async function runAnalysis(R) {
   rec.acc = sum.me.accuracy;
   rec.oppAcc = sum.opp.accuracy;
   rec.errors = [sum.me.blunders, sum.me.mistakes, sum.me.inaccuracies];
-  // для медальки «Единственный ход» движок ещё раз смотрит его лучшие ходы
-  if (S.review === R) prog.querySelector('span').textContent = 'Ищу сильные ходы…';
-  const only = rec.mode === 'honest' ? await findOnlyMoves(analyst, rec, sum, () => S.review !== R) : 0;
-  if (only === null) return;
-  rec.f = gameFacts(rec, sum, only);
+  // сначала сохраняем разбор, чтобы он не пропал, если уйти с экрана
+  rec.f = gameFacts(rec, sum, 0);
   await store.saveGame(rec);
   const i = S.games.findIndex((g) => g.id === rec.id);
   if (i >= 0) S.games[i] = rec;
   else S.games.unshift(rec);
+  // для медальки «Единственный ход» движок ещё раз смотрит его лучшие ходы
+  if (rec.mode === 'honest' && S.review === R) {
+    prog.querySelector('span').textContent = 'Ищу сильные ходы…';
+    const only = await findOnlyMoves(analyst, rec, sum, () => S.review !== R);
+    if (only) { rec.f.onlyMoves = only; await store.saveGame(rec); }
+  }
   if (S.review !== R) return;
   prog.hidden = true;
   computeSummary(R);
-  const fresh = await checkMedals(rec.id);
-  if (fresh.length && S.review === R) showAwards(fresh);
+  deliverAwards(await checkMedals(rec.id));
 }
 
 function computeSummary(R) {
@@ -760,6 +763,7 @@ function renderKey() {
     <div class="row"><button class="btn primary" id="k-try">Решить задачу</button><button class="btn" id="k-show">Показать ответ</button></div>`;
   const open = (mode) => {
     R.puzzle = mode;
+    if (mode === 'show') R.peeked = true; // после подсказки задача в медальки не идёт
     R.feedback = '';
     goPly(k.ply);
     $('#r-board').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -806,13 +810,14 @@ function puzzleSolved(R, san, exact) {
   R.solvedSan = san;
   R.solvedExact = exact;
   notify('success');
+  if (R.peeked) { renderReviewPos(); return; }
   const first = !R.rec.solved;
   R.rec.solved = true; // для медалек «Ученик» и «Детектив»
   store.saveGame(R.rec);
   renderReviewPos();
   if (first) {
     if (!S.games.some((g) => g.id === R.rec.id)) S.games.unshift(R.rec);
-    checkMedals(R.rec.id).then((fresh) => { if (fresh.length) setTimeout(() => showAwards(fresh), 900); });
+    checkMedals(R.rec.id).then((fresh) => setTimeout(() => deliverAwards(fresh), 900));
   }
 }
 
@@ -961,7 +966,26 @@ function renderChart() {
 // ---------- Медальки ----------
 
 // Пересчитывает медальки по всем партиям; возвращает только что полученные
-async function checkMedals(gameId) {
+// Вызовы идут по очереди, чтобы одна и та же медалька не выдалась дважды
+let medalQueue = Promise.resolve([]);
+function checkMedals(gameId) {
+  medalQueue = medalQueue.then(() => doCheckMedals(gameId), () => doCheckMedals(gameId));
+  return medalQueue;
+}
+
+// Во время партии окно не показываем — оно дождётся главной или разбора
+const pendingAwards = [];
+function deliverAwards(fresh, retro = false) {
+  if (!fresh.length) return;
+  fresh.forEach((a) => { a.retro = retro; });
+  if (currentScreen === 'game' || currentScreen === 'setup') { pendingAwards.push(...fresh); return; }
+  showAwards(fresh);
+}
+function flushAwards() {
+  if (pendingAwards.length) showAwards(pendingAwards.splice(0));
+}
+
+async function doCheckMedals(gameId) {
   if (!S.medals) S.medals = await store.getJSON('medals', {});
   S.agg = aggregate(S.games, { hisLevel: hisLevel(), lichessRapid: S.lichess?.rapid });
   const fresh = [];
@@ -994,7 +1018,7 @@ function nearestMedal() {
     if (!m.prog || tier >= m.t.length) continue;
     const v = m.v(S.agg);
     const next = m.t[tier];
-    const ratio = v / next;
+    const ratio = m.near ? m.near(v, next) : v / next;
     if (v > 0 && (!best || ratio > best.ratio)) best = { m, v, next, ratio };
   }
   return best;
@@ -1089,7 +1113,8 @@ function nextAward() {
     card.querySelector('.award-stage').innerHTML = `<div class="rays"></div><div class="combo">${a.combo.slice(0, 6).map(({ m, tier }, i) =>
       `<span style="animation-delay:${0.1 + i * 0.12}s">${medalHtml(m, tier)}</span>`).join('')}</div>`;
     card.querySelector('h2').textContent = `Сразу ${a.combo.length} ${plural(a.combo.length, 'медалька', 'медальки', 'медалек')}!`;
-    card.querySelector('p').textContent = 'За уже сыгранные партии. Все они в разделе «Медальки».';
+    const names = a.combo.map(({ m, tier }) => m.name + tierLabel(m, tier)).join(', ');
+    card.querySelector('p').textContent = (a.combo.every((x) => x.retro) ? 'За уже сыгранные партии: ' : 'За эту партию: ') + names + '.';
     card.querySelector('.btn').textContent = 'Посмотреть';
     card.querySelector('.btn').onclick = () => { box.hidden = true; awardShowing = false; awardQueue.length = 0; goMedals(); };
   } else {
