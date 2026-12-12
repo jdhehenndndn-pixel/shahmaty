@@ -9,6 +9,7 @@ import { bookWhite, bookBlack, INTRO as BOOK_INTRO } from './book.js';
 import { fetchGames, fetchGame, openingFamily } from './lichess.js';
 import { buildPool, ensureDaily, markResult, judgeMove, sanOfUci } from './puzzles.js';
 import { phaseStats, castleStats, openingStats, clockLeft } from './insights.js';
+import { TRAPS, trapPuzzle } from './traps.js';
 
 const tg = window.Telegram?.WebApp?.initData ? window.Telegram.WebApp : null;
 const $ = (s, r = document) => r.querySelector(s);
@@ -79,6 +80,7 @@ function onBack() {
   if (!$('#m-sheet').hidden) { $('#m-sheet').hidden = true; return; }
   if (currentScreen === 'game') leaveGame();
   else if (currentScreen === 'review' && S.review?.rec.src === 'lichess') goLichess();
+  else if (currentScreen === 'rep' && S.rep) goRepertoire();
   else goHome();
 }
 
@@ -1272,8 +1274,9 @@ async function initPuzzles() {
   S.pz = (await store.getJSON('pz', {})) || {};
   S.pzs = (await store.getJSON('pzs', [])) || [];
   const pool = buildPool([...S.games, ...S.lgames]);
-  S.pool = new Map(pool.map((p) => [p.pid, p]));
-  const next = ensureDaily(S.pz, S.pzs, pool);
+  const traps = TRAPS.map(trapPuzzle);
+  S.pool = new Map([...pool, ...traps].map((p) => [p.pid, p]));
+  const next = ensureDaily(S.pz, S.pzs, pool, traps);
   if (next !== S.pz) { S.pz = next; await store.setJSON('pz', S.pz); }
 }
 
@@ -1317,15 +1320,16 @@ function renderPuzzle() {
   $('#p-count').hidden = false;
   $('#p-count').textContent = `${P.i + 1} из ${P.n}`;
   const date = new Date(p.date).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' });
-  $('#p-src').textContent = p.src === 'lichess'
+  $('#p-src').textContent = p.trap ? `Ловушка в дебюте «${p.trap.open}»` : p.src === 'lichess'
     ? `Из твоей партии на Lichess против ${p.opp?.name || 'соперника'}${p.opp?.rating ? ' (' + p.opp.rating + ')' : ''}, ${date}`
     : `Из твоей партии с ботом «${levelOf(p.level || 1).name}», ${date}`;
   const c = new Chess(p.fen);
   const ask = P.state === 'ask';
+  const lm = p.trap ? lastMoveOf(p.trap.moves) : undefined;
   cgPuzzle.set({
     fen: p.fen,
     turnColor: cgColor(c.turn()),
-    lastMove: undefined,
+    lastMove: lm,
     check: c.inCheck() ? cgColor(c.turn()) : false,
     movable: ask
       ? { color: cgColor(p.color), dests: dests(c), free: false, showDests: true, events: { after: onPuzzleBoardMove } }
@@ -1335,8 +1339,14 @@ function renderPuzzle() {
   const arrow = (u, brush) => ({ orig: u.slice(0, 2), dest: u.slice(2, 4), brush });
   let info = '';
   const shapes = [];
-  if (ask) {
+  if (ask && p.trap) {
+    info = `<b>Твой ход.</b> Соперник только что ошибся. Найди ход, который это наказывает.`;
+  } else if (ask) {
     info = `<b>Твой ход.</b> В партии здесь было ${esc(p.san)}, и шансы упали с ${Math.round(p.before)}% до ${Math.round(p.after)}%. Найди ход сильнее.`;
+  } else if (p.trap) {
+    shapes.push(arrow(p.best, 'green'));
+    const ok = P.state === 'solved' || S.pz.res?.[P.pid] === 'ok';
+    info = `${ok ? `<b class="ok">Верно!</b> ${esc(P.sol?.san || best)}. ` : `Правильный ход — <b>${esc(best)}</b>. `}${esc(p.trap.why)}`;
   } else if (P.state === 'solved') {
     shapes.push(arrow(p.best, 'green'));
     info = P.sol.kind === 'exact'
@@ -1351,6 +1361,14 @@ function renderPuzzle() {
   $('#p-info').innerHTML = info;
   $('#p-show').hidden = !ask;
   $('#p-next').textContent = ask ? 'Пропустить' : P.i + 1 < P.n ? 'Следующая' : 'Готово';
+}
+
+// Последний ход ловушки — подсвечиваем, чтобы было видно, чем ошибся соперник
+function lastMoveOf(moves) {
+  const c = new Chess();
+  let mv = null;
+  for (const san of moves.split(' ')) mv = c.move(san);
+  return mv ? [mv.from, mv.to] : undefined;
 }
 
 async function onPuzzleBoardMove(orig, dest) {
@@ -1590,6 +1608,241 @@ async function batchAnalyse(list) {
   if (currentScreen === 'insights') renderInsights();
 }
 
+// ---------- Мои дебюты: тренажёр по его собственным партиям ----------
+
+const REP_MOVES = 15; // тренируем до его 15-го хода — до конца опасной зоны
+let cgRep;
+const fenKey = (fen) => fen.split(' ').slice(0, 4).join(' ');
+
+// Дебюты из его партий с Lichess: цвет + название, где сыграно хотя бы 3 партии
+function repGroups() {
+  const m = new Map();
+  for (const g of S.lgList || []) {
+    const name = openingFamily(g.opening);
+    const k = g.color + '|' + name;
+    if (!m.has(k)) m.set(k, { key: k, color: g.color, name, games: [] });
+    m.get(k).games.push(g);
+  }
+  const score = (gs) => (gs.filter((g) => g.result === 'win').length + 0.5 * gs.filter((g) => g.result === 'draw').length) / gs.length;
+  return [...m.values()].filter((x) => x.games.length >= 3)
+    .map((x) => ({ ...x, n: x.games.length, score: score(x.games) }))
+    .sort((a, b) => b.n - a.n).slice(0, 8);
+}
+
+// Какие ходы встречались в его партиях этой группы: ходы соперников и его собственные
+function repTree(group) {
+  const opp = new Map(), mine = new Map();
+  for (const g of group.games) {
+    const c = new Chess();
+    for (let i = 0; i < Math.min(g.uci.length, REP_MOVES * 2 + 2); i++) {
+      const k = fenKey(c.fen());
+      const u = g.uci[i];
+      let mv;
+      try { mv = c.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] }); } catch { break; }
+      const t = mv.color === g.color ? mine : opp;
+      if (!t.has(k)) t.set(k, new Map());
+      t.get(k).set(mv.san, (t.get(k).get(mv.san) || 0) + 1);
+    }
+  }
+  return { opp, mine };
+}
+
+async function goRepertoire() {
+  S.review = null;
+  S.rep = null;
+  show('rep');
+  $('#rep-play').hidden = true;
+  $('#rep-list').hidden = false;
+  if (!S.lgList) $('#rep-groups').innerHTML = '<p class="muted">Загружаю твои партии с Lichess…</p>';
+  try { await ensureLgList(); } catch {}
+  if (currentScreen !== 'rep') return;
+  const groups = repGroups();
+  const pctS = (x) => Math.round(x * 100) + '%';
+  $('#rep-groups').innerHTML = `
+    <button class="rep-item" id="rep-d4"><b>Схема против 1.d4</b><span class="muted small">чёрными · d5, e6, Nf6, Be7, рокировка</span></button>
+    ${groups.map((g, i) => `<button class="rep-item" data-i="${i}">
+      <b>${esc(g.name)}</b>
+      <span class="muted small">${g.color === 'w' ? 'белыми' : 'чёрными'} · ${g.n} ${plural(g.n, 'партия', 'партии', 'партий')} · ${pctS(g.score)} очков</span>
+      <span class="obar"><i style="width:${pctS(g.score)}"></i></span></button>`).join('')}
+    ${S.lgList ? '' : '<p class="muted small">Партии с Lichess не загрузились — пока доступна только схема против 1.d4.</p>'}`;
+  $('#rep-d4').onclick = startOpening;
+  document.querySelectorAll('#rep-groups [data-i]').forEach((b) => (b.onclick = () => startRep(groups[+b.dataset.i])));
+}
+
+function startRep(group) {
+  const R = {
+    group, tree: repTree(group), chess: new Chess(), uci: [],
+    stats: { strong: 0, ok: 0, err: 0 }, tries: 0, before: null, busy: false, done: false,
+  };
+  S.rep = R;
+  $('#rep-list').hidden = true;
+  $('#rep-play').hidden = false;
+  $('#rep-title').textContent = `${group.name} · ${group.color === 'w' ? 'белыми' : 'чёрными'}`;
+  $('#rep-end').hidden = true;
+  if (!cgRep) {
+    cgRep = Chessground($('#rep-board'), {
+      coordinates: true, animation: { duration: 180 },
+      movable: { free: false, showDests: true, events: { after: onRepMove } },
+      premovable: { enabled: false }, drawable: { enabled: false, visible: true },
+      highlight: { lastMove: true, check: true },
+    });
+  }
+  cgRep.set({ orientation: group.color === 'w' ? 'white' : 'black' });
+  repInfo(group.color === 'w'
+    ? 'Ты играешь белыми, как в своих партиях. Соперник отвечает так, как тебе отвечали на Lichess.'
+    : 'Ты играешь чёрными. Соперник ходит так, как с тобой играли на Lichess.');
+  repSync();
+  repNext();
+}
+
+const myMoveNo = (R) => Math.floor(R.uci.length / 2) + 1;
+
+function repSync() {
+  const R = S.rep;
+  const c = R.chess;
+  const myTurn = c.turn() === R.group.color && !R.done && !R.busy;
+  const last = R.uci.at(-1);
+  cgRep.set({
+    fen: c.fen(), turnColor: cgColor(c.turn()),
+    lastMove: last ? [last.slice(0, 2), last.slice(2, 4)] : undefined,
+    check: c.inCheck() ? cgColor(c.turn()) : false,
+    movable: { color: myTurn ? cgColor(R.group.color) : undefined, dests: myTurn ? dests(c) : new Map() },
+  });
+  const n = myMoveNo(R);
+  const zone = n >= 6 && n <= 15;
+  $('#rep-move').innerHTML = R.done ? '' : `Ход ${n} из ${REP_MOVES}${zone ? ' · <b class="zone">опасная зона</b>' : ''}`;
+  $('#rep-score').textContent = `сильных ${R.stats.strong} · нормальных ${R.stats.ok} · ошибок ${R.stats.err}`;
+}
+
+function repInfo(html) { $('#rep-info').innerHTML = html; }
+
+async function repNext() {
+  const R = S.rep;
+  if (!R || R.done) return;
+  const c = R.chess;
+  if (c.isGameOver() || (c.turn() === R.group.color && myMoveNo(R) > REP_MOVES)) return repFinish();
+  if (c.turn() !== R.group.color) {
+    R.busy = true;
+    repSync();
+    const fen = c.fen();
+    const seen = R.tree.opp.get(fenKey(fen));
+    let san = null;
+    if (seen) { // как ему отвечали в его партиях
+      const arr = [...seen.entries()];
+      let r = Math.random() * arr.reduce((s, [, n]) => s + n, 0);
+      for (const [m, n] of arr) { r -= n; if (r <= 0) { san = m; break; } }
+    }
+    let mv;
+    if (san) mv = new Chess(fen).move(san);
+    else { // дальше его партий — разумный ход движка, не всегда лучший
+      const res = await analyst.analyse(fen, { depth: 10, multipv: 3 });
+      const u = pickMove(res, 35);
+      mv = u && new Chess(fen).move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] });
+    }
+    await sleep(350);
+    if (S.rep !== R || !mv) return;
+    c.move(mv.san);
+    R.uci.push(mv.from + mv.to + (mv.promotion || ''));
+    R.busy = false;
+    repSync();
+    return repNext();
+  }
+  // его ход: заранее считаем позицию, пока он думает
+  R.tries = 0;
+  R.before = null;
+  const fen = c.fen();
+  const res = await analyst.analyse(fen, { depth: 12 });
+  if (S.rep !== R || c.fen() !== fen) return;
+  const sign = R.group.color === 'w' ? 1 : -1;
+  R.before = { fen, best: res.best, pct: winPct(sign * (res.lines[0] ? toWhite(res.lines[0].cp, fen) : 0)) };
+}
+
+async function onRepMove(orig, dest) {
+  const R = S.rep;
+  if (!R || R.done) return;
+  const c = R.chess;
+  const fen = c.fen();
+  const p = c.get(orig);
+  const promotion = p?.type === 'p' && (dest[1] === '8' || dest[1] === '1') ? 'q' : undefined;
+  const test = new Chess(fen);
+  let mv = null;
+  try { mv = test.move({ from: orig, to: dest, promotion }); } catch {}
+  if (!mv) return repSync();
+  R.busy = true;
+  repSync();
+  repInfo('Проверяю…');
+  while (!R.before || R.before.fen !== fen) { // ждём оценку позиции
+    await sleep(100);
+    if (S.rep !== R) return;
+  }
+  const uci = mv.from + mv.to + (mv.promotion || '');
+  const sign = R.group.color === 'w' ? 1 : -1;
+  let after = R.before.pct;
+  if (uci !== R.before.best) {
+    let cp = terminalEval(test);
+    if (cp === null) {
+      const r = await analyst.analyse(test.fen(), { depth: 12 });
+      cp = r.lines[0] ? toWhite(r.lines[0].cp, test.fen()) : 0;
+    }
+    after = winPct(sign * cp);
+  }
+  if (S.rep !== R) return;
+  const drop = R.before.pct - after;
+  const bestSan = sanOfUci(fen, R.before.best);
+  const habit = [...(R.tree.mine.get(fenKey(fen)) || new Map()).entries()].sort((a, b) => b[1] - a[1])[0];
+  const first = R.tries === 0;
+  R.busy = false;
+  if (drop >= 6) { // ошибка — ход возвращается
+    R.tries++;
+    if (first) R.stats.err++;
+    notify('error');
+    let txt = `<b>${esc(mv.san)} — ошибка:</b> шансы упали бы с ${Math.round(R.before.pct)}% до ${Math.round(after)}%. Попробуй ещё.`;
+    if (habit && habit[0] === mv.san) txt += `<br>Ты так играл в своих партиях (${habit[1]} ${plural(habit[1], 'раз', 'раза', 'раз')}) — вот где теряются очки.`;
+    repSync();
+    if (R.tries >= 2) {
+      cgRep.setAutoShapes([{ orig: R.before.best.slice(0, 2), dest: R.before.best.slice(2, 4), brush: 'green' }]);
+      txt += `<br>Подсказка: <b>${esc(bestSan)}</b> (зелёная стрелка).`;
+    }
+    repInfo(txt);
+    return;
+  }
+  c.move(mv.san);
+  R.uci.push(uci);
+  cgRep.setAutoShapes([]);
+  if (drop < 2) {
+    if (first) R.stats.strong++;
+    repInfo(`<b class="ok">✓ ${esc(mv.san)} — сильный ход.</b>${habit && habit[0] !== mv.san ? ` В партиях ты здесь чаще играл ${esc(habit[0])}.` : ''}`);
+  } else {
+    if (first) R.stats.ok++;
+    cgRep.setAutoShapes([{ orig: R.before.best.slice(0, 2), dest: R.before.best.slice(2, 4), brush: 'green' }]);
+    repInfo(`<b>${esc(mv.san)} — нормально.</b> Чуть сильнее было ${esc(bestSan)} (зелёная стрелка).`);
+  }
+  haptic('light');
+  repSync();
+  repNext();
+}
+
+function repFinish() {
+  const R = S.rep;
+  R.done = true;
+  repSync();
+  const { strong, ok, err } = R.stats;
+  const total = strong + ok + err;
+  repInfo(`<b>Готово!</b> ${total} ${plural(total, 'ход', 'хода', 'ходов')}: сильных ${strong}, нормальных ${ok}, ошибок ${err}.${err ? ' Ошибки на 6–15-м ходу — ровно то место, где в партиях уходят очки. Повтори ещё раз завтра.' : ' Опасную зону прошёл чисто!'}`);
+  $('#rep-end').hidden = false;
+}
+
+async function repPlayOn() {
+  const R = S.rep;
+  if (!R) return;
+  const cur = await store.getJSON('current');
+  if (cur?.uci?.length && !(await confirmDialog('У тебя есть незаконченная партия. Начать новую? Старая не сохранится.'))) return;
+  const g = newGameObj({ level: hisLevel(), tc: 'none', color: R.group.color, mode: 'train' });
+  g.uci = [...R.uci];
+  g.times = R.uci.map(() => 0);
+  startGame(null, g);
+}
+
 // ---------- Превращение пешки ----------
 
 function askPromotion(color) {
@@ -1646,7 +1899,10 @@ async function main() {
   $('#r-home').onclick = () => (S.review?.rec.src === 'lichess' ? goLichess() : goHome());
   $('#h-puzzles').onclick = goPuzzles;
   $('#h-lichess').onclick = goLichess;
-  $('#h-opening').onclick = startOpening;
+  $('#h-opening').onclick = goRepertoire;
+  $('#rep-again').onclick = () => S.rep && startRep(S.rep.group);
+  $('#rep-other').onclick = goRepertoire;
+  $('#rep-play-on').onclick = repPlayOn;
   $('#h-insights').onclick = goInsights;
   $('#p-show').onclick = showPuzzleAnswer;
   $('#p-next').onclick = nextPuzzle;

@@ -381,3 +381,11 @@ cg-board square.check { background: radial-gradient(ellipse at center, rgba(229,
 .orow b { text-align: right; }
 .obar { height: 6px; background: var(--card2); border-radius: 3px; overflow: hidden; }
 .obar i { display: block; height: 100%; background: var(--accent); }
+
+/* ===== Мои дебюты ===== */
+.rep-groups { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.rep-item { text-align: left; padding: 12px 14px; border-radius: 14px; background: var(--card); border: 1px solid var(--line); color: var(--text); font: inherit; cursor: pointer; display: flex; flex-direction: column; gap: 4px; }
+.rep-item .obar { margin-top: 4px; }
+#rep-d4 { border-color: var(--accent); background: var(--accent-soft); }
+#rep-play .m-head { margin-bottom: 8px; }
+.zone { color: var(--c-mi); }

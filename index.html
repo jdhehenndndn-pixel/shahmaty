@@ -54,7 +54,7 @@
     <button class="tool" id="h-puzzles"><b>Задачи дня</b><span id="h-pz-sub">из твоих ошибок</span></button>
     <button class="tool" id="h-insights"><b>Моя игра</b><span>где теряются очки</span></button>
     <button class="tool" id="h-lichess"><b>Партии с Lichess</b><span>разбор живых игр</span></button>
-    <button class="tool" id="h-opening"><b>Дебют против 1.d4</b><span>тренажёр схемы</span></button>
+    <button class="tool" id="h-opening"><b>Мои дебюты</b><span>тренажёр до 15-го хода</span></button>
   </div>
   <div class="card clickable" id="h-medals"></div>
   <div class="card" id="h-stats"></div>
@@ -119,6 +119,24 @@
     <div class="row"><button class="btn" id="p-show">Показать ответ</button><button class="btn primary" id="p-next">Следующая</button></div>
   </div>
   <div id="p-done" hidden></div>
+</section>
+
+<section id="rep" class="screen">
+  <div id="rep-list">
+    <h1>Мои дебюты</h1>
+    <p class="muted small">Дебюты из твоих партий на Lichess. Соперник отвечает так, как отвечали тебе, а ты проходишь партию до 15-го хода — через опасную зону 6–15, где чаще всего теряются очки.</p>
+    <div id="rep-groups" class="rep-groups"></div>
+  </div>
+  <div id="rep-play" hidden>
+    <div class="m-head"><b id="rep-title"></b><span class="muted small" id="rep-move"></span></div>
+    <div class="board-wrap"><div id="rep-board" class="cg-wrap"></div></div>
+    <div class="move-info" id="rep-info"></div>
+    <div class="muted small" id="rep-score"></div>
+    <div id="rep-end" hidden>
+      <div class="row"><button class="btn primary" id="rep-again">Ещё раз</button><button class="btn" id="rep-other">Другой дебют</button></div>
+      <button class="btn big" id="rep-play-on">Доиграть эту позицию с ботом</button>
+    </div>
+  </div>
 </section>
 
 <section id="lichess" class="screen">

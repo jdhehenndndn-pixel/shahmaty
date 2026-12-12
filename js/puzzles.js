@@ -31,7 +31,11 @@ export function buildPool(games) {
 
 // Состояние: { day, set, res: {pid: 'ok'|'peek'}, streak, last, count }
 // Решённые хранятся отдельно (ключ pzs), чтобы не повторять их
-export function ensureDaily(state, solved, pool) {
+// Ходы 6–15 — его опасная зона: такие ошибки идут в задачи первыми
+const inZone = (p) => p.ply >= 10 && p.ply <= 29;
+
+// pool — задачи из его партий, traps — дебютные ловушки (тоже в формате задач)
+export function ensureDaily(state, solved, pool, traps = []) {
   const d = today();
   if (state.day === d && state.set?.length >= PER_DAY) return state;
   if (state.day === d && state.set?.length) {
@@ -41,11 +45,20 @@ export function ensureDaily(state, solved, pool) {
     return add.length ? { ...state, set: [...state.set, ...add] } : state;
   }
   const done = new Set(solved);
-  const fresh = pool.filter((p) => !done.has(p.pid)).slice(0, 15); // из последних ошибок
-  for (let i = fresh.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [fresh[i], fresh[j]] = [fresh[j], fresh[i]];
-  }
+  const shuffle = (a) => {
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+  };
+  // из последних ошибок, сначала — из опасной зоны
+  const recent = shuffle(pool.filter((p) => !done.has(p.pid)).slice(0, 15));
+  const own = [...recent.filter(inZone), ...recent.filter((p) => !inZone(p))];
+  const tr = shuffle(traps.filter((p) => !done.has(p.pid)));
+  // обычно две свои ошибки и одна ловушка; если своих мало — больше ловушек
+  const nOwn = Math.min(own.length, tr.length ? PER_DAY - 1 : PER_DAY);
+  const fresh = [...own.slice(0, nOwn), ...tr].slice(0, PER_DAY);
   // серия сгорает, если вчера задачи не решены
   const streak = state.last === d || state.last === yesterday() ? state.streak || 0 : 0;
   return { ...state, day: d, set: fresh.slice(0, PER_DAY).map((p) => p.pid), res: {}, streak };
@@ -56,7 +69,7 @@ export function markResult(state, pid, kind) {
   const s = { ...state, res: { ...state.res } };
   if (s.res[pid]) return s;
   s.res[pid] = kind;
-  if (kind === 'ok') s.count = (s.count || 0) + 1;
+  if (kind === 'ok' && !pid.startsWith('T:')) s.count = (s.count || 0) + 1; // ловушки в медальки не идут
   const allDone = s.set.every((p) => s.res[p]);
   if (allDone && s.last !== s.day) {
     s.streak = s.last === yesterday() ? (s.streak || 0) + 1 : 1;
