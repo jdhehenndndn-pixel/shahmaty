@@ -389,3 +389,19 @@ cg-board square.check { background: radial-gradient(ellipse at center, rgba(229,
 #rep-d4 { border-color: var(--accent); background: var(--accent-soft); }
 #rep-play .m-head { margin-bottom: 8px; }
 .zone { color: var(--c-mi); }
+
+/* особые медальки-картинки */
+.medal.art { background: none; box-shadow: none; border-radius: 0; overflow: visible; height: auto; aspect-ratio: 156 / 204; text-shadow: none; }
+.medal.art svg { width: 100%; height: 100%; display: block; }
+.medal.art.shine::after { display: none; }
+.medal-strip .icons .medal.art { box-shadow: none; }
+.sp-shine { animation: spShine 3.2s ease-in-out infinite; }
+@keyframes spShine { 0%, 60% { transform: skewX(-20deg) translateX(-120px); } 100% { transform: skewX(-20deg) translateX(150px); } }
+.sp-drip { animation: spDrip 2.4s ease-in-out infinite; transform-box: fill-box; transform-origin: top; }
+@keyframes spDrip { 0%, 100% { transform: scaleY(1); } 50% { transform: scaleY(1.35); } }
+.sp-heart { animation: spHeart 1.6s ease-in-out infinite; transform-box: fill-box; transform-origin: center; }
+@keyframes spHeart { 0%, 100% { transform: translateY(0) scale(1); } 50% { transform: translateY(-4px) scale(1.12); } }
+.confetti i.heart { background: none; width: auto; height: auto; font-size: 16px; font-style: normal; line-height: 1; }
+.award-stage .medal.art.xl { width: 150px; }
+.award-card:has(.medal.art) .award-stage { height: 210px; }
+.confetti, .confetti i { pointer-events: none; }

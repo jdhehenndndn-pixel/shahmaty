@@ -4,7 +4,8 @@ import { Engine } from './engine.js';
 import * as store from './storage.js';
 import { WELCOME, LEVELS, HIS_LEVEL, TIME_CONTROLS, LICHESS_NICK, DEFAULT_TC } from './config.js';
 import { winPct, toWhite, terminalEval, replay, analyzeGame, summarize, CLASS_INFO } from './analysis.js';
-import { MEDALS, GROUPS, aggregate, gameFacts, findOnlyMoves, tierOf, medalClass, tierLabel } from './medals.js';
+import { MEDALS, GROUPS, aggregate, gameFacts, findOnlyMoves, tierOf, medalClass, tierLabel } from './medals.js?v=sp1';
+import { isOwner, specialArt, SPECIAL_IDS, SPECIAL_CONFETTI } from './special.js?v=sp1';
 import { bookWhite, bookBlack, INTRO as BOOK_INTRO } from './book.js';
 import { fetchGames, fetchGame, openingFamily } from './lichess.js';
 import { buildPool, ensureDaily, markResult, judgeMove, sanOfUci } from './puzzles.js';
@@ -1118,6 +1119,7 @@ async function doCheckMedals(gameId) {
   S.agg = aggregate(S.games, { hisLevel: hisLevel(), lichessRapid: S.lichess?.rapid, puzzles: S.pz?.count || 0 });
   const fresh = [];
   for (const m of MEDALS) {
+    if (m.special) continue; // особые выдаются отдельно
     const tier = tierOf(m, m.v(S.agg));
     const had = S.medals[m.id]?.tier || 0;
     if (tier > had) {
@@ -1130,12 +1132,15 @@ async function doCheckMedals(gameId) {
 }
 
 const earnedTier = (m) => S.medals?.[m.id]?.tier || 0;
-const medalHtml = (m, tier, size = '') =>
-  `<div class="medal ${size} ${medalClass(m, tier)} ${m.icon.length > 1 ? 'txt' : ''}">${esc(m.icon)}</div>`;
+const medalHtml = (m, tier, size = '') => m.art
+  ? `<div class="medal art ${size}">${specialArt(m.art)}</div>`
+  : `<div class="medal ${size} ${medalClass(m, tier)} ${m.icon.length > 1 ? 'txt' : ''}">${esc(m.icon)}</div>`;
+// Особые медальки видны, только когда уже выданы
+const shownMedals = () => MEDALS.filter((m) => !m.special || earnedTier(m) > 0);
 const tierDots = (m, tier) => m.t.length > 1
   ? `<div class="tiers">${m.t.map((_, i) => `<i class="${i < tier ? ['b', 's', 'g'][i] : ''}"></i>`).join('')}</div>`
   : '';
-const earnedCount = () => MEDALS.filter((m) => earnedTier(m) > 0).length;
+const earnedCount = () => shownMedals().filter((m) => earnedTier(m) > 0).length;
 
 // Медалька, до которой ближе всего (по счётным медалькам)
 function nearestMedal() {
@@ -1164,8 +1169,8 @@ function renderMedalCard() {
   box.innerHTML = `
     <div class="medal-strip">
       <div class="icons">${got.length ? got.map((m) => medalHtml(m, earnedTier(m), 'sm')).join('') : medalHtml(MEDALS[0], 0, 'sm')}</div>
-      <div class="txt"><b>Медальки · ${n} из ${MEDALS.length}</b>
-        <div class="pbar"><div style="width:${(n / MEDALS.length) * 100}%"></div></div></div>
+      <div class="txt"><b>Медальки · ${n} из ${shownMedals().length}</b>
+        <div class="pbar"><div style="width:${(n / shownMedals().length) * 100}%"></div></div></div>
       <span class="chev">›</span>
     </div>
     <div class="next-hint">${hint}</div>`;
@@ -1173,11 +1178,12 @@ function renderMedalCard() {
 
 function goMedals() {
   const n = earnedCount();
-  $('#m-count').textContent = `${n} из ${MEDALS.length}`;
-  $('#m-bar').style.width = (n / MEDALS.length) * 100 + '%';
-  $('#m-groups').innerHTML = GROUPS.map(([g, title]) => `
+  const list = shownMedals();
+  $('#m-count').textContent = `${n} из ${list.length}`;
+  $('#m-bar').style.width = (n / list.length) * 100 + '%';
+  $('#m-groups').innerHTML = GROUPS.filter(([g]) => list.some((m) => m.g === g)).map(([g, title]) => `
     <div class="m-group"><h2>${title}</h2><div class="m-grid">
-      ${MEDALS.filter((m) => m.g === g).map((m) => {
+      ${list.filter((m) => m.g === g).map((m) => {
         const tier = earnedTier(m);
         const v = S.agg ? m.v(S.agg) : 0;
         let ds;
@@ -1247,12 +1253,13 @@ function nextAward() {
     card.querySelector('.btn').onclick = () => { box.hidden = true; awardShowing = false; awardQueue.length = 0; goMedals(); };
   } else {
     const { m, tier } = a;
-    card.querySelector('.kicker').textContent = 'Новая медалька';
+    card.querySelector('.kicker').textContent = m.special ? 'Особая медалька' : 'Новая медалька';
     card.querySelector('.award-stage').innerHTML = `<div class="rays"></div>${medalHtml(m, tier, 'xl shine')}`;
     card.querySelector('h2').textContent = m.name + tierLabel(m, tier);
     card.querySelector('p').textContent = m.desc(tier - 1);
-    card.querySelector('.btn').textContent = 'Ура!';
-    card.querySelector('.btn').onclick = nextAward;
+    const last = m.special && !awardQueue.length;
+    card.querySelector('.btn').textContent = m.special ? (last ? 'В коллекцию' : 'Дальше') : 'Ура!';
+    card.querySelector('.btn').onclick = last ? () => { box.hidden = true; awardShowing = false; goMedals(); } : nextAward;
   }
   card.querySelector('.count').textContent = more ? `и ещё ${more} →` : '';
   card.classList.remove('play');
@@ -1260,11 +1267,13 @@ function nextAward() {
   card.classList.add('play');
   const conf = card.querySelector('.confetti');
   conf.innerHTML = '';
-  const colors = ['#BE9A48', '#EBD394', '#A8AEB3', '#A0704A', '#8FAE8A', '#C2B49A'];
-  for (let i = 0; i < 26; i++) {
+  const sp = !a.combo && a.m.special ? SPECIAL_CONFETTI[a.m.id] : null;
+  const colors = sp ? sp.colors : ['#BE9A48', '#EBD394', '#A8AEB3', '#A0704A', '#8FAE8A', '#C2B49A'];
+  for (let i = 0; i < (sp ? 34 : 26); i++) {
     const s = document.createElement('i');
     s.style.left = Math.random() * 100 + '%';
-    s.style.background = colors[i % colors.length];
+    if (sp?.hearts) { s.className = 'heart'; s.textContent = '♥'; s.style.color = colors[i % colors.length]; }
+    else s.style.background = colors[i % colors.length];
     s.style.animationDelay = 0.5 + Math.random() * 0.6 + 's';
     s.style.animationDuration = 1.4 + Math.random() * 0.9 + 's';
     conf.appendChild(s);
@@ -1971,10 +1980,23 @@ async function main() {
   if (!welcomed) showWelcome();
   else {
     await goHome();
+    await giveSpecial();
     // бот прислал кнопку «Разобрать партию»: открываем сразу её
     const gid = new URLSearchParams(location.search).get('game');
     if (gid && /^[A-Za-z0-9]{8}$/.test(gid)) openLichessGame(gid);
   }
+}
+
+// Особые медальки Руслану: выдаются один раз при первом открытии после обновления
+async function giveSpecial() {
+  if (!(await isOwner(tg))) return;
+  if (!S.medals) S.medals = await store.getJSON('medals', {});
+  const fresh = SPECIAL_IDS.filter((id) => !S.medals[id]).map((id) => MEDALS.find((m) => m.id === id));
+  if (!fresh.length) return;
+  fresh.forEach((m) => { S.medals[m.id] = { tier: 1, date: Date.now() }; });
+  await store.setJSON('medals', S.medals);
+  renderMedalCard();
+  setTimeout(() => showAwards(fresh.map((m) => ({ m, tier: 1 }))), 400);
 }
 
 main();

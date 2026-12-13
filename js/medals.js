@@ -167,6 +167,7 @@ export const GROUPS = [
   ['skill', 'Мастерство'],
   ['growth', 'Рост'],
   ['steady', 'Постоянство'],
+  ['special', 'Особые'],
 ];
 
 const lvlName = (n) => `${LEVELS[n - 1].name} (≈${LEVELS[n - 1].elo})`;
@@ -243,6 +244,12 @@ export const MEDALS = [
     desc: () => 'Сыграть 50 честных партий.', prog: (v, n) => `${v} из ${n} партий` },
   { id: 'hundred', g: 'steady', icon: '100', name: 'Сотня', t: [100], v: (A) => A.n,
     desc: () => 'Сыграть 100 честных партий.', prog: (v, n) => `${v} из ${n} партий` },
+
+  // Особые: выдаются вручную (special.js), видны только Руслану
+  { id: 'shawarma', g: 'special', art: 'shawarma', special: true, icon: 'XL', name: 'Шаурма XL', t: [1], v: () => 0,
+    desc: () => 'Осилил XL-шаурму с сыром до последнего кусочка.' },
+  { id: 'park', g: 'special', art: 'park', special: true, icon: '♥', name: 'Свидание в парке', t: [1], v: () => 0,
+    desc: () => 'Самая приятная партия — прогулка с Сашей.' },
 ];
 
 // Сколько ступеней медальки получено при данном значении
