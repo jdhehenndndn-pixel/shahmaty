@@ -1,7 +1,7 @@
 // Медальки: факты о каждой партии → общая сводка → какие медальки получены.
 import { Chess } from '../vendor/chess.js';
-import { winPct, toWhite, replay } from './analysis.js';
-import { LEVELS, TIME_CONTROLS, LICHESS_BASE } from './config.js';
+import { winPct, toWhite, replay } from './analysis.js?v=r2';
+import { LEVELS, TIME_CONTROLS, LICHESS_BASE } from './config.js?v=r2';
 
 export function plural(n, one, few, many) {
   const a = n % 10, b = n % 100;

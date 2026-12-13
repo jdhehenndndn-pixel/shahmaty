@@ -55,12 +55,13 @@ export function replay(uciMoves) {
   return { fens, moves, chess: c };
 }
 
-// Полный разбор партии: оценка каждой позиции и лучший ход в ней
-export async function analyzeGame(engine, uciMoves, onProgress, shouldStop) {
+// Полный разбор партии: оценка каждой позиции и лучший ход в ней.
+// state — уже посчитанное ({evals, bests}): разбор продолжается с того места, где остановился.
+// Если shouldStop() сработал — возвращает null, а посчитанное остаётся в state.
+export async function analyzeGame(engine, uciMoves, onProgress, shouldStop, state = { evals: [], bests: [] }) {
   const { fens } = replay(uciMoves);
-  const evals = [];
-  const bests = [];
-  for (let i = 0; i < fens.length; i++) {
+  const { evals, bests } = state;
+  for (let i = evals.length; i < fens.length; i++) {
     if (shouldStop?.()) return null;
     const c = new Chess(fens[i]);
     const term = terminalEval(c);
@@ -75,7 +76,7 @@ export async function analyzeGame(engine, uciMoves, onProgress, shouldStop) {
     }
     onProgress?.((i + 1) / fens.length);
   }
-  return { evals, bests };
+  return state;
 }
 
 // По оценкам считает точность, ошибки и главный момент

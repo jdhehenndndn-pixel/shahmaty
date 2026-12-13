@@ -1,6 +1,6 @@
 // Задачи дня: позиции из его партий, где он ошибся, а был ход сильнее
 import { Chess } from '../vendor/chess.js';
-import { winPct, toWhite, terminalEval, replay, summarize } from './analysis.js';
+import { winPct, toWhite, terminalEval, replay, summarize } from './analysis.js?v=r2';
 
 export const PER_DAY = 3;
 

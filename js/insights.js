@@ -1,7 +1,7 @@
 // «Моя игра»: где он теряет очки — по фазам, времени, дебютам и рокировке
-import { replay, summarize } from './analysis.js';
-import { isEndgame } from './medals.js?v=sp1';
-import { openingFamily } from './lichess.js';
+import { replay, summarize } from './analysis.js?v=r2';
+import { isEndgame } from './medals.js?v=r2';
+import { openingFamily } from './lichess.js?v=r2';
 
 const score = (list) => (list.length ? (list.filter((g) => g.result === 'win').length + 0.5 * list.filter((g) => g.result === 'draw').length) / list.length : 0);
 

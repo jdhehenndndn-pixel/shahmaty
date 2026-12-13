@@ -1,15 +1,41 @@
 // Обёртка над движком Stockfish, который работает прямо в телефоне (Web Worker).
+// Если движок завис или упал, расчёт прерывается по таймауту, а сам движок перезапускается.
+
+const INIT_MS = 20000; // сколько ждём загрузку движка
 
 export class Engine {
   constructor(path = 'vendor/stockfish-19-lite-single.js') {
-    this.worker = new Worker(path);
+    this.path = path;
+    this.queue = Promise.resolve();
+    this.latest = {};
+    this._start();
+  }
+
+  _start() {
     this.listeners = [];
+    this.dead = false;
+    try {
+      this.worker = new Worker(this.path);
+    } catch (e) {
+      this.dead = true;
+      this.ready = Promise.reject(e);
+      this.ready.catch(() => {});
+      return;
+    }
     this.worker.onmessage = (e) => {
       const line = typeof e.data === 'string' ? e.data : String(e.data);
       for (const l of [...this.listeners]) l(line);
     };
+    this.worker.onerror = () => { this.dead = true; this.listeners = []; };
+    this.ready = withTimeout(this._init(), INIT_MS, 'engine init');
+    this.ready.catch(() => { this.dead = true; });
+  }
+
+  // Перезапуск после сбоя: старый воркер убиваем, очередь начинается заново
+  restart() {
+    try { this.worker?.terminate(); } catch {}
     this.queue = Promise.resolve();
-    this.ready = this._init();
+    this._start();
   }
 
   send(cmd) { this.worker.postMessage(cmd); }
@@ -36,7 +62,7 @@ export class Engine {
   async isReady() {
     const ok = this.waitFor((l) => l === 'readyok');
     this.send('isready');
-    await ok;
+    await withTimeout(ok, 8000, 'isready');
   }
 
   // Команды выполняются строго по очереди
@@ -50,12 +76,18 @@ export class Engine {
     return this.run(async () => {
       this.send('ucinewgame');
       await this.isReady();
-    });
+    }).catch(() => this.restart());
   }
 
   // Анализ позиции. Оценки в ответе — с точки зрения того, чей ход.
-  analyse(fen, { depth = 12, multipv = 1, movetime = 0, options = {} } = {}) {
-    return this.run(async () => {
+  // latest: ключ «только самый свежий запрос» — если пока ждали очереди, пришёл новый
+  // запрос с тем же ключом, старый пропускается и возвращает null.
+  // При сбое движка промис отклоняется, а движок перезапускается.
+  analyse(fen, { depth = 12, multipv = 1, movetime = 0, options = {}, latest = null } = {}) {
+    const tok = latest ? (this.latest[latest] = (this.latest[latest] || 0) + 1) : 0;
+    const r = this.run(async () => {
+      if (latest && this.latest[latest] !== tok) return null;
+      if (this.dead) throw new Error('engine dead');
       for (const [k, v] of Object.entries({ MultiPV: multipv, ...options })) {
         this.send(`setoption name ${k} value ${v}`);
       }
@@ -71,15 +103,32 @@ export class Engine {
       const done = this.waitFor((l) => l.startsWith('bestmove'));
       this.send(`position fen ${fen}`);
       this.send(movetime ? `go movetime ${movetime}` : `go depth ${depth}`);
-      const bm = await done;
-      this.listeners = this.listeners.filter((x) => x !== collect);
+      // слишком долго — просим движок остановиться и отдать то, что успел
+      const soft = setTimeout(() => this.send('stop'), movetime ? movetime + 4000 : 15000);
+      let bm;
+      try {
+        bm = await withTimeout(done, movetime ? movetime + 10000 : 22000, 'bestmove');
+      } finally {
+        clearTimeout(soft);
+        this.listeners = this.listeners.filter((x) => x !== collect);
+      }
       const best = bm.split(' ')[1];
       return {
         best: best && best !== '(none)' ? best : null,
         lines: [...lines.values()].sort((a, b) => a.multipv - b.multipv),
       };
     });
+    r.catch(() => this.restart());
+    return r;
   }
+}
+
+function withTimeout(p, ms, what) {
+  let t;
+  return Promise.race([
+    p,
+    new Promise((_, rej) => { t = setTimeout(() => rej(new Error('timeout: ' + what)), ms); }),
+  ]).finally(() => clearTimeout(t));
 }
 
 function parseInfo(line) {

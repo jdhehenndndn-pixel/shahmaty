@@ -1,6 +1,6 @@
 // Его партии с Lichess через открытый API (сервер не нужен)
 import { Chess } from '../vendor/chess.js';
-import { LICHESS_NICK } from './config.js';
+import { LICHESS_NICK } from './config.js?v=r2';
 
 const REASONS = {
   mate: 'мат', resign: 'сдача', outoftime: 'время', timeout: 'соперник вышел',
@@ -54,7 +54,9 @@ function toRec(j) {
   return {
     id: 'L' + j.id, lid: j.id, src: 'lichess', mode: 'lichess',
     date: j.createdAt, color, uci, times,
-    result: won, reason: REASONS[j.status] || 'конец партии',
+    result: won,
+    // timeout на Lichess — кто-то ушёл из партии: соперник, если победа у него (Руслана)
+    reason: j.status === 'timeout' ? (won === 'win' ? 'соперник вышел' : 'вышел из партии') : REASONS[j.status] || 'конец партии',
     opp: { name: op?.user?.name || (op?.aiLevel ? `Компьютер ${op.aiLevel}` : 'Аноним'), rating: op?.rating || null },
     myRating: me?.rating || null,
     base, inc, speed: j.speed,

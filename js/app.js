@@ -1,16 +1,17 @@
 import { Chess } from '../vendor/chess.js';
 import { Chessground } from '../vendor/chessground.min.js';
-import { Engine } from './engine.js';
-import * as store from './storage.js';
-import { WELCOME, LEVELS, HIS_LEVEL, TIME_CONTROLS, LICHESS_NICK, DEFAULT_TC } from './config.js';
-import { winPct, toWhite, terminalEval, replay, analyzeGame, summarize, CLASS_INFO } from './analysis.js';
-import { MEDALS, GROUPS, aggregate, gameFacts, findOnlyMoves, tierOf, medalClass, tierLabel } from './medals.js?v=sp1';
-import { isOwner, specialArt, SPECIAL_IDS, SPECIAL_CONFETTI } from './special.js?v=sp1';
-import { bookWhite, bookBlack, INTRO as BOOK_INTRO } from './book.js';
-import { fetchGames, fetchGame, openingFamily } from './lichess.js';
-import { buildPool, ensureDaily, markResult, judgeMove, sanOfUci } from './puzzles.js';
-import { phaseStats, castleStats, openingStats, clockLeft } from './insights.js';
-import { TRAPS, trapPuzzle } from './traps.js';
+import { Engine } from './engine.js?v=r2';
+import * as store from './storage.js?v=r2';
+import { WELCOME, LEVELS, HIS_LEVEL, TIME_CONTROLS, LICHESS_NICK, DEFAULT_TC } from './config.js?v=r2';
+import { winPct, toWhite, terminalEval, replay, analyzeGame, summarize, CLASS_INFO } from './analysis.js?v=r2';
+import { MEDALS, GROUPS, aggregate, gameFacts, findOnlyMoves, tierOf, medalClass, tierLabel } from './medals.js?v=r2';
+import { isOwner, specialArt, SPECIAL_IDS, SPECIAL_CONFETTI } from './special.js?v=r2';
+import { bookWhite, bookBlack, INTRO as BOOK_INTRO } from './book.js?v=r2';
+import { fetchGames, fetchGame, openingFamily } from './lichess.js?v=r2';
+import { buildPool, ensureDaily, markResult, judgeMove, sanOfUci } from './puzzles.js?v=r2';
+import { phaseStats, castleStats, openingStats, clockLeft } from './insights.js?v=r2';
+import { TRAPS, trapPuzzle } from './traps.js?v=r2';
+import { play, sound, setSoundOn, unlockSound } from './sound.js?v=r2';
 
 const tg = window.Telegram?.WebApp?.initData ? window.Telegram.WebApp : null;
 const $ = (s, r = document) => r.querySelector(s);
@@ -78,6 +79,8 @@ function show(id) {
 }
 
 function onBack() {
+  if (!$('#award').hidden) { nextAward(); return; }
+  if (currentScreen === 'review' && S.review?.var) { const R = S.review; const b = R.var.base; exitVar(R); R.ply = b; renderReviewPos(); return; }
   if (!$('#m-sheet').hidden) { $('#m-sheet').hidden = true; return; }
   if (currentScreen === 'game') leaveGame();
   else if (currentScreen === 'review' && S.review?.rec.src === 'lichess') goLichess();
@@ -126,6 +129,62 @@ async function refreshLichess() {
   } catch {}
 }
 
+// История рейтинга на Lichess — по его партиям (рейтинг перед каждой партией) + текущий рейтинг.
+// Отдельный API истории у Lichess для него отдаёт пустоту, а партии у нас и так загружены.
+function ratingHistory() {
+  const lg = S.lgList || [];
+  const today = Math.floor(Date.now() / 864e5);
+  const pick = (speed, now) => {
+    const pts = lg.filter((g) => g.speed === speed && g.myRating)
+      .map((g) => [Math.floor(g.date / 864e5), g.myRating]).sort((a, b) => a[0] - b[0]);
+    if (pts.length && now) pts.push([today, now]);
+    return pts;
+  };
+  S.lrh = { rapid: pick('rapid', S.lichess?.rapid), blitz: pick('blitz', S.lichess?.blitz) };
+  return S.lrh;
+}
+
+// Изменение рейтинга за последние days дней
+function ratingDelta(points, days = 30) {
+  if (!points?.length) return null;
+  const now = points.at(-1);
+  const edge = Date.now() / 864e5 - days;
+  const before = [...points].reverse().find(([d]) => d <= edge) || points[0];
+  return now[1] - before[1];
+}
+
+const signed = (n) => (n > 0 ? '+' + n : n < 0 ? '−' + Math.abs(n) : '±0');
+
+function ratingCard(kind = S.lrhKind || 'rapid') {
+  const h = S.lrh;
+  if (!h || (!h.rapid?.length && !h.blitz?.length)) return '';
+  if (!h[kind]?.length) kind = h.rapid?.length ? 'rapid' : 'blitz';
+  const pts = h[kind];
+  const W = 320, H = 110, P = 6;
+  const days = pts.map((p) => p[0]);
+  const vals = pts.map((p) => p[1]);
+  const x0 = Math.min(...days), x1 = Math.max(...days, x0 + 1);
+  const lo = Math.min(...vals) - 10, hi = Math.max(...vals) + 10;
+  const x = (d) => P + ((d - x0) / (x1 - x0)) * (W - 2 * P);
+  const y = (v) => H - P - ((v - lo) / (hi - lo)) * (H - 2 * P);
+  const line = pts.map(([d, v], i) => `${i ? 'L' : 'M'}${x(d).toFixed(1)},${y(v).toFixed(1)}`).join('');
+  const last = pts.at(-1);
+  const d30 = ratingDelta(pts, 30);
+  const d7 = ratingDelta(pts, 7);
+  const tab = (k, t) => h[k]?.length ? `<button class="chip ${k === kind ? 'sel' : ''}" data-rk="${k}">${t}</button>` : '';
+  return `<div class="card rating-card"><div class="key-title">Рейтинг на Lichess</div>
+    <div class="chips rk">${tab('rapid', 'Рапид')}${tab('blitz', 'Блиц')}</div>
+    <div class="rating-now"><b>${last[1]}</b>
+      ${d30 != null ? `<span class="${d30 >= 0 ? 'up' : 'down'}">${signed(d30)} за месяц</span>` : ''}
+      ${d7 != null ? `<span class="muted small">${signed(d7)} за неделю</span>` : ''}</div>
+    <svg class="chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+      <rect x="0" y="0" width="${W}" height="${H}" style="fill:var(--card)"/>
+      <path d="${line}" fill="none" style="stroke:var(--accent)" stroke-width="2" vector-effect="non-scaling-stroke"/>
+      <circle cx="${x(last[0])}" cy="${y(last[1])}" r="3.5" style="fill:var(--accent)"/>
+    </svg>
+    <div class="muted small rating-axis"><span>${new Date(x0 * 864e5).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' })}</span><span>сегодня</span></div></div>`;
+}
+
 function hisLevel() {
   const r = S.lichess?.rapid;
   if (!r) return HIS_LEVEL;
@@ -155,13 +214,16 @@ async function goHome() {
   $('#h-hello').textContent = name ? `Привет, ${name}!` : 'Привет!';
   const cur = await store.getJSON('current');
   $('#h-continue').hidden = !cur;
+  renderQuick(await store.getJSON('setup'));
   S.games = await store.loadGames();
   S.lgames = await store.loadGames(80, 'lgames');
   renderStats();
   renderList();
   await initPuzzles();
   renderTools();
-  if (!S.lgList) ensureLgList().catch(() => {}); // партии с Lichess подгружаем заранее
+  if (!S.lgList) { // партии с Lichess подгружаем заранее; по ним же — изменение рейтинга
+    ensureLgList().then(() => { ratingHistory(); if (currentScreen === 'home') renderStats(); }).catch(() => {});
+  }
   // у старых партий досчитываем факты для медалек (без движка, это быстро)
   for (const g of S.games) {
     if (g.f) continue;
@@ -173,6 +235,18 @@ async function goHome() {
   renderMedalCard();
   deliverAwards(fresh, true);
   flushAwards();
+}
+
+// «Сыграть ещё» — партия с прошлыми настройками в одно касание
+function renderQuick(last) {
+  const q = $('#h-quick');
+  S.lastSetup = last;
+  q.hidden = !last;
+  $('#h-new').classList.toggle('primary', !last);
+  if (!last) return;
+  const color = { w: 'белыми', b: 'чёрными', r: 'случайный цвет' }[last.color] || '';
+  const mode = last.mode === 'train' ? ' · тренировка' : '';
+  q.innerHTML = `Сыграть ещё<span>${esc(levelOf(last.level || hisLevel()).name)} · ${tcOf(last.tc).label} · ${color}${mode}</span>`;
 }
 
 function statsFor(list) {
@@ -194,8 +268,9 @@ function renderStats() {
   const row = (title, s) => s.n
     ? `<div class="srow"><span>${title}</span><b>${s.w} / ${s.d} / ${s.l}</b><span class="muted">${s.acc != null ? 'точность ' + s.acc + '%' : ''}</span></div>`
     : '';
+  const d30 = ratingDelta(S.lrh?.rapid, 30);
   const li = S.lichess?.rapid
-    ? `<div class="lichess muted small">Lichess: рапид ${S.lichess.rapid}${S.lichess.puzzle ? ' · задачи ' + S.lichess.puzzle : ''}</div>`
+    ? `<div class="lichess muted small" id="h-rating">Lichess: рапид ${S.lichess.rapid}${d30 != null ? ` <b class="${d30 >= 0 ? 'up' : 'down'}">${signed(d30)} за месяц</b>` : ''}${S.lichess.puzzle ? ' · задачи ' + S.lichess.puzzle : ''} <span class="chev">›</span></div>`
     : '';
   $('#h-stats').innerHTML = all.n
     ? `<div class="big-stats">
@@ -208,6 +283,7 @@ function renderStats() {
       ${all.acc != null ? `<div class="srow"><span>Средняя точность</span><b>${all.acc}%</b><span></span></div>` : ''}
       ${li}`
     : `<p class="muted">Сыграй первую честную партию, и здесь появится твоя статистика.</p>${li}`;
+  if ($('#h-rating')) $('#h-rating').onclick = goInsights;
 }
 
 function renderList() {
@@ -312,6 +388,8 @@ async function startGame(setup, saved = null) {
   const { chess } = replay(g.uci);
   const now = performance.now();
   g.rt = { chess, last: now, turnStart: now, over: false, token: 0 };
+  // вернулся к незаконченной партии с часами — сначала пауза, часы пойдут по кнопке
+  if (saved && g.clock && g.uci.length) g.rt.paused = true;
   S.game = g;
   show('game');
   setupGameUI(g);
@@ -330,15 +408,18 @@ function setupGameUI(g) {
   $('#g-me-name').innerHTML = `<b>${esc(me)}</b>`;
   const train = isTrain(g);
   showTip(g.mode === 'opening' && !g.uci.length ? BOOK_INTRO : '');
-  $('#g-undo').hidden = !train;
-  $('#g-hint').hidden = !train;
+  $('#g-train-row').hidden = !train;
   $('#g-evalbar').hidden = !train;
   $('#g-clock-top').hidden = $('#g-clock-bottom').hidden = !g.clock;
+  $('#g-pause').hidden = !g.clock;
+  $('#g-draw').disabled = false;
+  syncSoundBtn();
   const cfg = {
     orientation: g.color === 'w' ? 'white' : 'black',
     coordinates: true,
     movable: { free: false, showDests: true, events: { after: onUserMove } },
-    premovable: { enabled: false },
+    // ход заранее, пока думает соперник (в тренажёре схемы — нет: там каждый ход проверяется)
+    premovable: { enabled: g.mode !== 'opening', showDests: true },
     draggable: { enabled: true, showGhost: true },
     animation: { enabled: true, duration: 180 },
     highlight: { lastMove: true, check: true },
@@ -363,7 +444,7 @@ function syncBoard() {
   const g = S.game;
   const c = g.rt.chess;
   const last = g.uci.at(-1);
-  const myTurn = c.turn() === g.color && !g.rt.over;
+  const myTurn = c.turn() === g.color && !g.rt.over && !g.rt.paused;
   if (!last) cgGame.state.lastMove = undefined;
   cgGame.set({
     fen: c.fen(),
@@ -373,9 +454,14 @@ function syncBoard() {
     movable: { color: myTurn ? cgColor(g.color) : undefined, dests: myTurn ? dests(c) : new Map() },
   });
   cgGame.setAutoShapes([]);
-  $('#g-resign').hidden = g.rt.over;
+  for (const id of ['#g-resign', '#g-draw']) $(id).hidden = g.rt.over;
+  $('#g-pause').hidden = !g.clock || g.rt.over || !!g.rt.paused;
+  $('#g-draw').hidden = g.rt.over || !!g.rt.paused;
+  $('#g-pause-cover').hidden = !g.rt.paused;
   renderClocks();
   renderStatus();
+  if (myTurn) cgGame.playPremove(); // заранее поставленный ход
+  else if (g.rt.over) cgGame.cancelPremove();
 }
 
 async function onUserMove(orig, dest) {
@@ -441,6 +527,7 @@ function applyMove(g, m) {
   g.rt.turnStart = now;
   g.uci.push(mv.from + mv.to + (mv.promotion || ''));
   g.rt.token++;
+  play(c.inCheck() ? 'check' : mv.captured ? 'capture' : 'move');
   syncBoard();
   haptic(mv.captured ? 'medium' : 'light');
   saveCurrent();
@@ -493,17 +580,47 @@ async function maybeEngineMove() {
   const opts = lvl.limitElo
     ? { multipv: 1, movetime: lvl.movetime, options: { UCI_LimitStrength: 'true', UCI_Elo: lvl.limitElo } }
     : { depth: lvl.depth, multipv: lvl.mpv, options: { UCI_LimitStrength: 'false' } };
-  const res = await opp.analyse(fen, opts);
   const stale = () => S.game !== g || g.rt.token !== token || g.rt.over;
+  let res = null;
+  for (let attempt = 0; attempt < 3 && !res; attempt++) {
+    try { res = await opp.analyse(fen, opts); } catch {
+      if (stale()) return;
+      renderStatus('Соперник задумался…'); // движок сбился и перезапускается
+      await sleep(800);
+    }
+  }
   if (stale()) return;
+  if (!res) {
+    renderStatus('Движок не отвечает. Закрой приложение и открой снова — партия сохранится.');
+    return;
+  }
   const pick = lvl.limitElo ? pickMove(res, 0) : humanMove(res, lvl, g.uci.length);
   if (!pick) return;
-  let delay = 350 + Math.random() * 900;
-  if (g.clock) delay = Math.min(delay, remaining(g, c.turn()) / 40);
-  const spent = performance.now() - t0;
-  if (spent < delay) await sleep(delay - spent);
-  if (stale()) return;
+  const delay = botThinkTime(g, res);
+  // ждём «время на раздумье»; на паузе время не идёт
+  let waited = performance.now() - t0;
+  while (waited < delay || g.rt.paused) {
+    const t = performance.now();
+    await sleep(100);
+    if (stale()) return;
+    if (!g.rt.paused) waited += performance.now() - t;
+  }
   applyMove(g, { from: pick.slice(0, 2), to: pick.slice(2, 4), promotion: pick[4] || undefined });
+}
+
+// Сколько бот «думает» над ходом — как человек: в дебюте быстро, дальше — по запасу времени,
+// очевидные ходы (взятие в ответ, единственный ход) — быстро. На коротком контроле тоже попадает в цейтнот.
+function botThinkTime(g, res) {
+  const ply = g.uci.length;
+  if (!g.clock) return 350 + Math.random() * 900;
+  const left = remaining(g, g.rt.chess.turn());
+  let t = ply < 12
+    ? 700 + Math.random() * 1800
+    : (left / 45) * (0.35 + Math.random() * 1.3);
+  const l = res.lines;
+  if (l.length > 1 && l[0].cp - l[1].cp > 250) t = Math.min(t, 900 + Math.random() * 1500);
+  t += g.clock.inc * 0.6;
+  return Math.max(500, Math.min(t, 25000, left / 6));
 }
 
 // Ход «как у человека»: обычно один из разумных ходов (чем хуже, тем реже),
@@ -566,7 +683,7 @@ const clockActive = (g) => g.clock && g.uci.length >= 1 && !g.rt.over;
 
 function remaining(g, side) {
   let t = g.clock[side];
-  if (clockActive(g) && g.rt.chess.turn() === side) t -= performance.now() - g.rt.last;
+  if (clockActive(g) && !g.rt.paused && g.rt.chess.turn() === side) t -= performance.now() - g.rt.last;
   return Math.max(0, t);
 }
 
@@ -591,7 +708,7 @@ function renderClocks() {
     const el = $(elId);
     const t = remaining(g, side);
     el.textContent = fmtClock(t);
-    el.classList.toggle('active', !g.rt.over && turn === side && g.uci.length >= 1);
+    el.classList.toggle('active', !g.rt.over && !g.rt.paused && turn === side && g.uci.length >= 1);
     el.classList.toggle('low', t < 20000);
   }
 }
@@ -606,9 +723,14 @@ function startTick() {
   clearInterval(tickTimer);
   tickTimer = setInterval(() => {
     const g = S.game;
-    if (!g || g.rt.over || !g.clock) return;
+    if (!g || g.rt.over || !g.clock || g.rt.paused) return;
     renderClocks();
     const side = g.rt.chess.turn();
+    // мало времени — короткий сигнал один раз
+    if (side === g.color && clockActive(g) && !g.rt.lowWarned && remaining(g, side) < 10000 && tcOf(g.tc).base >= 60) {
+      g.rt.lowWarned = true;
+      play('low');
+    }
     if (clockActive(g) && remaining(g, side) <= 0) {
       g.clock[side] = 0;
       const winner = side === 'w' ? 'b' : 'w';
@@ -624,7 +746,7 @@ function renderStatus(text) {
   if (!g) return;
   if (!text) {
     const c = g.rt.chess;
-    text = g.rt.over ? '' : c.turn() === g.color ? 'Твой ход' : 'Ход соперника';
+    text = g.rt.over ? '' : g.rt.paused ? 'Пауза · часы стоят' : c.turn() === g.color ? 'Твой ход' : 'Ход соперника';
     if (!g.rt.over && c.inCheck()) text += ' · шах!';
   }
   $('#g-status').textContent = text;
@@ -641,8 +763,9 @@ async function liveEval() {
   let cp = terminalEval(c);
   let line = null;
   if (cp === null) {
-    const r = await analyst.analyse(fen, { depth: 12 });
-    if (tok !== liveTok || S.game !== g) return;
+    let r = null;
+    try { r = await analyst.analyse(fen, { depth: 12, latest: 'live' }); } catch {}
+    if (!r || tok !== liveTok || S.game !== g) return;
     line = r.lines[0];
     cp = line ? toWhite(line.cp, fen) : 0;
   }
@@ -671,6 +794,7 @@ function undo() {
   }
   g.undos++;
   g.rt.turnStart = g.rt.last = performance.now();
+  cgGame.cancelPremove();
   syncBoard();
   saveCurrent();
   maybeEngineMove();
@@ -689,12 +813,73 @@ async function hint() {
     return;
   }
   $('#g-hint').disabled = true;
-  const res = await analyst.analyse(fen, { depth: 14 });
+  let res = null;
+  try { res = await analyst.analyse(fen, { depth: 14 }); } catch { toast('Движок не ответил, попробуй ещё раз'); }
   $('#g-hint').disabled = false;
-  if (S.game !== g || g.rt.chess.fen() !== fen || !res.best) return;
+  if (!res || S.game !== g || g.rt.chess.fen() !== fen || !res.best) return;
   cgGame.setAutoShapes([{ orig: res.best.slice(0, 2), dest: res.best.slice(2, 4), brush: 'green' }]);
   g.hints++;
   saveCurrent();
+}
+
+// ---------- Пауза ----------
+// Партия с ботом — можно остановить часы. Свернул Telegram — пауза ставится сама.
+
+function pauseGame() {
+  const g = S.game;
+  if (!g || g.rt.over || !g.clock || g.rt.paused) return;
+  saveCurrent(); // «банкуем» время на часах
+  g.rt.paused = true;
+  g.rt.pausedAt = performance.now();
+  cgGame.cancelPremove();
+  syncBoard();
+  renderStatus('Пауза · часы стоят');
+}
+
+function resumeGame() {
+  const g = S.game;
+  if (!g || !g.rt.paused) return;
+  const now = performance.now();
+  g.rt.turnStart += now - (g.rt.pausedAt || now); // пауза не считается временем на ход
+  g.rt.last = now;
+  g.rt.paused = false;
+  unlockSound();
+  syncBoard();
+  saveCurrent();
+}
+
+// ---------- Ничья по согласию ----------
+// Бот соглашается, если у него нет перевеса (оценка за него не больше +0,3)
+
+async function offerDraw() {
+  const g = S.game;
+  if (!g || g.rt.over || g.rt.paused) return;
+  if (g.uci.length < 20) { toast('Ничью можно предложить после 10-го хода'); return; }
+  if (g.rt.drawAsk != null && g.uci.length - g.rt.drawAsk < 10) { toast('Соперник недавно отказался. Предложи через пару ходов'); return; }
+  const btn = $('#g-draw');
+  btn.disabled = true;
+  renderStatus('Соперник думает над ничьей…');
+  const fen = g.rt.chess.fen();
+  let cp = terminalEval(g.rt.chess);
+  if (cp === null) {
+    try {
+      const r = await analyst.analyse(fen, { depth: 12 });
+      cp = r.lines[0] ? toWhite(r.lines[0].cp, fen) : 0;
+    } catch { cp = null; }
+  }
+  btn.disabled = false;
+  if (S.game !== g || g.rt.over) return;
+  const forBot = cp == null ? 999 : (g.color === 'w' ? -cp : cp);
+  if (forBot <= 30) { finish('draw', 'ничья по согласию'); return; }
+  g.rt.drawAsk = g.uci.length;
+  renderStatus();
+  toast('Соперник отказался от ничьей');
+}
+
+function syncSoundBtn() {
+  const b = $('#g-sound');
+  b.textContent = sound.on ? '🔊' : '🔇';
+  b.title = sound.on ? 'Звук включён' : 'Звук выключен';
 }
 
 // ---------- Конец партии ----------
@@ -727,18 +912,20 @@ async function finish(result, reason) {
   tg?.disableClosingConfirmation?.();
   syncBoard();
   renderStatus({ win: 'Победа!', loss: 'Поражение', draw: 'Ничья' }[result] + ' · ' + reason);
+  play('end');
   notify(result === 'win' ? 'success' : result === 'loss' ? 'error' : 'warning');
-  await store.remove('current');
   // Партию, где он сделал меньше двух ходов, не считаем: это не игра, а отмена
   const myMoves = g.uci.filter((_, i) => (i % 2 === 0) === (g.color === 'w')).length;
   if (myMoves < 2) {
+    await store.remove('current');
     toast('Партия слишком короткая, в статистику не идёт');
     await sleep(1300);
     if (S.game === g) { S.game = null; goHome(); }
     return;
   }
   const rec = { ...plain(g), result, reason };
-  await store.saveGame(rec);
+  await store.saveGame(rec); // сначала партия в историю, потом убираем «незаконченную»
+  await store.remove('current');
   await sleep(1300);
   if (S.game === g) {
     S.game = null;
@@ -750,17 +937,19 @@ async function finish(result, reason) {
 
 async function openReview(rec) {
   const { fens, moves } = replay(rec.uci);
-  const R = { rec, fens, moves, ply: fens.length - 1, sum: null, puzzle: false };
+  const R = { rec, fens, moves, ply: fens.length - 1, sum: null, puzzle: false, var: null, mist: [], mi: 0, mres: {} };
   S.review = R;
   show('review');
   if (!cgReview) {
     cgReview = Chessground($('#r-board'), {
       coordinates: true, animation: { duration: 150 },
       movable: { color: undefined, free: false }, premovable: { enabled: false },
-      drawable: { enabled: false, visible: true },
+      drawable: { enabled: true, visible: true }, // стрелки и кружки правой кнопкой (на компьютере)
+      highlight: { lastMove: true, check: true },
     });
   }
   cgReview.set({ orientation: rec.color === 'w' ? 'white' : 'black' });
+  syncLinesBtn();
   $('#r-rematch').hidden = rec.src === 'lichess';
   $('#r-home').textContent = rec.src === 'lichess' ? 'К партиям Lichess' : 'На главную';
   renderReviewHead();
@@ -770,44 +959,106 @@ async function openReview(rec) {
   $('#r-chart').innerHTML = '';
   renderMoves();
   renderReviewPos();
-  if (!rec.evals || !rec.bests || rec.evals.length !== fens.length) await runAnalysis(R);
-  else computeSummary(R);
+  if (!rec.evals || !rec.bests || rec.evals.length !== fens.length) {
+    const j = analyseInBg(rec);
+    R.rec = j.rec;
+    jobProgress(j);
+  } else computeSummary(R);
 }
 
-async function runAnalysis(R) {
-  const rec = R.rec;
-  const prog = $('#r-progress');
-  prog.hidden = false;
-  const setP = (p) => {
-    if (S.review !== R) return;
-    prog.querySelector('.bar div').style.width = p * 100 + '%';
-    prog.querySelector('span').textContent = `Разбираю партию… ${Math.round(p * 100)}%`;
-  };
-  setP(0);
-  // разбор останавливается, если он ушёл с этого экрана; при следующем открытии начнётся заново
-  const res = await analyzeGame(analyst, rec.uci, setP, () => S.review !== R);
-  if (!res) return;
-  const { evals, bests } = res;
-  rec.evals = evals;
-  rec.bests = bests;
-  const sum = summarize(rec.uci, evals, bests, rec.color);
-  rec.acc = sum.me.accuracy;
-  rec.oppAcc = sum.opp.accuracy;
-  rec.errors = [sum.me.blunders, sum.me.mistakes, sum.me.inaccuracies];
-  // сначала сохраняем разбор, чтобы он не пропал, если уйти с экрана
-  rec.f = gameFacts(rec, sum, 0);
-  await store.saveGame(rec);
-  upsertRec(rec);
-  // для медальки «Единственный ход» движок ещё раз смотрит его лучшие ходы
-  if (rec.mode === 'honest' && S.review === R) {
-    prog.querySelector('span').textContent = 'Ищу сильные ходы…';
-    const only = await findOnlyMoves(analyst, rec, sum, () => S.review !== R);
-    if (only) { rec.f.onlyMoves = only; await store.saveGame(rec); }
+// ---------- Разбор в фоне ----------
+// Разбор не бросается, если уйти с экрана: он идёт в фоне и встаёт на паузу только на время партии с ботом.
+
+const jobs = new Map(); // id партии → задание
+let bgLoop = null;
+const playing = () => !!(S.game && !S.game.rt.over);
+
+function analyseInBg(rec) {
+  let j = jobs.get(rec.id);
+  if (!j) {
+    j = { rec, state: { evals: [], bests: [] }, p: 0, stage: 'eval', fails: 0 };
+    j.done = new Promise((res) => (j.resolve = res));
+    jobs.set(rec.id, j);
   }
-  if (S.review !== R) return;
-  prog.hidden = true;
-  computeSummary(R);
-  deliverAwards(await checkMedals(rec.id));
+  if (!bgLoop) bgLoop = runJobs().finally(() => { bgLoop = null; });
+  return j;
+}
+
+async function runJobs() {
+  while (jobs.size) {
+    const j = jobs.values().next().value;
+    try {
+      await runJob(j);
+    } catch {
+      // движок сбился — он перезапустится сам, пробуем ещё раз; после 5 сбоев сдаёмся
+      if (++j.fails < 5) { await sleep(1500); continue; }
+      jobs.delete(j.rec.id);
+      jobProgress(j, 'Не получилось разобрать партию. Закрой приложение и открой снова.');
+      j.resolve(null);
+      continue;
+    }
+    jobs.delete(j.rec.id);
+    j.resolve(j.rec);
+  }
+}
+
+const waitNotPlaying = async () => { while (playing()) await sleep(1000); };
+
+async function runJob(j) {
+  const rec = j.rec;
+  while (j.stage === 'eval') {
+    await waitNotPlaying();
+    const res = await analyzeGame(analyst, rec.uci, (p) => { j.p = p; jobProgress(j); }, playing, j.state);
+    if (res) j.stage = 'save';
+  }
+  if (j.stage === 'save') {
+    rec.evals = j.state.evals;
+    rec.bests = j.state.bests;
+    const sum = summarize(rec.uci, rec.evals, rec.bests, rec.color);
+    rec.acc = sum.me.accuracy;
+    rec.oppAcc = sum.opp.accuracy;
+    rec.errors = [sum.me.blunders, sum.me.mistakes, sum.me.inaccuracies];
+    rec.f = gameFacts(rec, sum, 0);
+    await store.saveGame(rec); // сначала сохраняем разбор
+    upsertRec(rec);
+    j.sum = sum;
+    j.stage = rec.mode === 'honest' ? 'only' : 'end';
+  }
+  // для медальки «Единственный ход» движок ещё раз смотрит его лучшие ходы
+  while (j.stage === 'only') {
+    await waitNotPlaying();
+    jobProgress(j, 'Ищу сильные ходы…');
+    const only = await findOnlyMoves(analyst, rec, j.sum, playing);
+    if (only != null) {
+      rec.f.onlyMoves = only;
+      await store.saveGame(rec);
+      j.stage = 'end';
+    }
+  }
+  const R = S.review;
+  if (R && R.rec.id === rec.id) {
+    R.rec = rec;
+    $('#r-progress').hidden = true;
+    computeSummary(R);
+  }
+  if (rec.src !== 'lichess') deliverAwards(await checkMedals(rec.id));
+}
+
+// Полоска прогресса: на экране разбора этой партии и в «Моей игре» при пакетном разборе
+function jobProgress(j, text) {
+  const R = S.review;
+  if (R && R.rec.id === j.rec.id && currentScreen === 'review') {
+    const prog = $('#r-progress');
+    prog.hidden = false;
+    prog.querySelector('.bar div').style.width = j.p * 100 + '%';
+    prog.querySelector('span').textContent = text || `Разбираю партию… ${Math.round(j.p * 100)}%. Можно уйти с экрана, разбор не прервётся.`;
+  }
+  const B = S.batch;
+  if (B && B.ids.includes(j.rec.id) && currentScreen === 'insights' && $('#i-prog')) {
+    $('#i-prog').hidden = false;
+    $('#i-prog .bar div').style.width = ((B.done + j.p) / B.ids.length) * 100 + '%';
+    $('#i-prog span').textContent = `Партия ${Math.min(B.done + 1, B.ids.length)} из ${B.ids.length}…`;
+  }
 }
 
 // Партия в памяти: наши — в S.games, разобранные с Lichess — в S.lgames
@@ -820,6 +1071,8 @@ function upsertRec(rec) {
 
 function computeSummary(R) {
   R.sum = summarize(R.rec.uci, R.rec.evals, R.rec.bests, R.rec.color);
+  R.mist = mistakesOf(R);
+  R.mi = Math.min(R.mi, Math.max(0, R.mist.length - 1));
   renderTiles();
   renderKey();
   renderChart();
@@ -876,42 +1129,74 @@ function renderTiles() {
   });
 }
 
+// Все его ошибки партии (падение шансов от 10 пунктов), по порядку — «Найдёшь?» по каждой
+function mistakesOf(R) {
+  const fens = R.fens;
+  return R.sum.perMove
+    .filter((m) => m.mover === R.rec.color && m.drop >= 10 && m.best && m.best !== m.uci)
+    .map((m) => ({ ...m, bestSan: sanOf(fens[m.ply], m.best) }));
+}
+const curK = (R) => R.mist?.[R.mi] || null;
+
 function renderKey() {
   const R = S.review;
   const box = $('#r-key');
   box.hidden = false;
-  const k = R.sum.keyMoment;
-  if (!k) {
+  const n = R.mist.length;
+  if (!n) {
     box.innerHTML = `<div class="key-title">Главный момент</div><p>За партию ни одной заметной ошибки. Чистая игра!</p>`;
     return;
   }
+  const k = curK(R);
+  const st = R.mres[R.mi]; // 'ok' | 'peek' | undefined
+  const doneN = Object.keys(R.mres).length;
+  const title = n > 1 ? `Ошибки партии · ${R.mi + 1} из ${n}` : 'Ты не заметил';
+  let btns;
+  if (!st) {
+    btns = `<button class="btn primary" id="k-try">Решить задачу</button><button class="btn" id="k-show">Показать ответ</button>`;
+  } else if (R.mi + 1 < n) {
+    btns = `<button class="btn primary" id="k-next">Следующая ошибка →</button>`;
+  } else {
+    const firstOpen = R.mist.findIndex((_, i) => !R.mres[i]);
+    btns = firstOpen >= 0
+      ? `<button class="btn primary" id="k-goto" data-i="${firstOpen}">К пропущенной ошибке</button>`
+      : `<span class="ok"><b>Все ошибки разобраны ✓</b></span>`;
+  }
   box.innerHTML = `
-    <div class="key-title">Ты не заметил</div>
+    <div class="key-title">${title}</div>
     <p>Ход ${moveLabel(k.ply)} ${esc(k.san)}: шансы упали с ${Math.round(k.before)}% до ${Math.round(k.after)}%.
-    В этой позиции был ход сильнее. Найдёшь?</p>
-    <div class="row"><button class="btn primary" id="k-try">Решить задачу</button><button class="btn" id="k-show">Показать ответ</button></div>`;
+    ${st ? '' : 'В этой позиции был ход сильнее. Найдёшь?'}</p>
+    ${n > 1 ? `<div class="mist-dots">${R.mist.map((_, i) => `<i class="${R.mres[i] === 'ok' ? 'ok' : R.mres[i] ? 'peek' : ''} ${i === R.mi ? 'cur' : ''}" data-i="${i}"></i>`).join('')}<span class="muted small">разобрано ${doneN} из ${n}</span></div>` : ''}
+    <div class="row">${btns}</div>`;
   const open = (mode) => {
     R.puzzle = mode;
-    if (mode === 'show') R.peeked = true; // после подсказки задача в медальки не идёт
+    if (mode === 'show' && !R.mres[R.mi]) R.mres[R.mi] = 'peek'; // после подсказки задача в медальки не идёт
     R.feedback = '';
-    goPly(k.ply);
+    exitVar(R);
+    goPly(curK(R).ply);
+    renderKey();
     $('#r-board').scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
-  $('#k-try').onclick = () => open('ask');
-  $('#k-show').onclick = () => open('show');
+  const goTo = (i) => { R.mi = i; open(R.mres[i] ? 'show' : 'ask'); };
+  if ($('#k-try')) $('#k-try').onclick = () => open('ask');
+  if ($('#k-show')) $('#k-show').onclick = () => open('show');
+  if ($('#k-next')) $('#k-next').onclick = () => goTo(R.mi + 1);
+  if ($('#k-goto')) $('#k-goto').onclick = (e) => goTo(+e.target.dataset.i);
+  box.querySelectorAll('.mist-dots i').forEach((d) => (d.onclick = () => goTo(+d.dataset.i)));
 }
 
 // «Найдёшь?» — он делает ход прямо на доске, приложение проверяет
 async function onPuzzleMove(orig, dest) {
   const R = S.review;
-  const k = R?.sum?.keyMoment;
-  if (!R || !k || R.puzzle !== 'ask' || R.ply !== k.ply) return;
+  const k = R && curK(R);
+  if (!R || !k || R.puzzle !== 'ask' || R.ply !== k.ply || R.var) return;
   const c = new Chess(R.fens[k.ply]);
   const p = c.get(orig);
   const promotion = p?.type === 'p' && (dest[1] === '8' || dest[1] === '1') ? 'q' : undefined;
   let mv = null;
   try { mv = c.move({ from: orig, to: dest, promotion }); } catch {}
   if (!mv) { renderReviewPos(); return; }
+  play(mv.captured ? 'capture' : 'move');
   const uci = mv.from + mv.to + (mv.promotion || '');
   const retry = (text) => {
     R.feedback = text;
@@ -925,8 +1210,13 @@ async function onPuzzleMove(orig, dest) {
   $('#r-info').innerHTML = 'Проверяю…';
   let cp = terminalEval(c);
   if (cp === null) {
-    const r = await analyst.analyse(c.fen(), { depth: 12 });
-    cp = r.lines[0] ? toWhite(r.lines[0].cp, c.fen()) : 0;
+    try {
+      const r = await analyst.analyse(c.fen(), { depth: 12 });
+      cp = r.lines[0] ? toWhite(r.lines[0].cp, c.fen()) : 0;
+    } catch {
+      if (S.review === R) retry('Движок не ответил, попробуй ещё раз.');
+      return;
+    }
   }
   if (S.review !== R || R.puzzle !== 'ask') return;
   const after = winPct((R.rec.color === 'w' ? 1 : -1) * cp);
@@ -939,7 +1229,10 @@ function puzzleSolved(R, san, exact) {
   R.solvedSan = san;
   R.solvedExact = exact;
   notify('success');
-  if (R.peeked) { renderReviewPos(); return; }
+  const peeked = R.mres[R.mi] === 'peek';
+  if (!peeked) R.mres[R.mi] = 'ok';
+  renderKey();
+  if (peeked) { renderReviewPos(); return; }
   const first = !R.rec.solved;
   R.rec.solved = true; // для медалек «Ученик» и «Детектив»
   store.saveGame(R.rec);
@@ -963,19 +1256,136 @@ function sanOf(fen, uci) {
 function goPly(i) {
   const R = S.review;
   if (!R) return;
+  exitVar(R);
   const prev = R.ply;
   R.ply = Math.max(0, Math.min(R.fens.length - 1, i));
-  if (R.puzzle && R.sum?.keyMoment && R.ply !== R.sum.keyMoment.ply) { R.puzzle = false; R.feedback = ''; }
-  if (prev !== R.ply) haptic('light');
+  const k = curK(R);
+  if (R.puzzle && k && R.ply !== k.ply) { R.puzzle = false; R.feedback = ''; }
+  if (prev !== R.ply) {
+    haptic('light');
+    if (Math.abs(prev - R.ply) === 1 && R.ply > 0) { // шаг на один ход — со звуком хода
+      const mv = R.moves[R.ply - 1];
+      play(R.ply > prev ? (mv.captured ? 'capture' : 'move') : 'move');
+    }
+  }
   renderReviewPos();
+}
+
+// ---------- Свой вариант в разборе ----------
+// С любой позиции можно сходить самому (за обе стороны) — получается ветка «а если бы».
+
+const exitVar = (R) => { if (R) R.var = null; };
+// Стрелки ◀ ▶ внутри своего варианта; шаг назад с начала варианта — возврат в партию
+function varStep(R, d) {
+  const v = R.var;
+  if (d < 0 && v.at === 0) { const b = v.base; exitVar(R); R.ply = b; renderReviewPos(); return; }
+  v.at = Math.max(0, Math.min(v.moves.length, v.at + d));
+  if (d > 0 && v.at > 0) play(v.moves[v.at - 1].san.includes('x') ? 'capture' : 'move');
+  renderReviewPos();
+}
+// Текущая позиция на доске разбора: в партии или в своём варианте
+function reviewFen(R) {
+  if (R.var) return R.var.at ? R.var.moves[R.var.at - 1].fen : R.fens[R.var.base];
+  return R.fens[R.ply];
+}
+
+function onFreeMove(orig, dest) {
+  const R = S.review;
+  if (!R) return;
+  const fen = reviewFen(R);
+  const c = new Chess(fen);
+  const p = c.get(orig);
+  const promotion = p?.type === 'p' && (dest[1] === '8' || dest[1] === '1') ? 'q' : undefined;
+  let mv = null;
+  try { mv = c.move({ from: orig, to: dest, promotion }); } catch {}
+  if (!mv) { renderReviewPos(); return; }
+  const uci = mv.from + mv.to + (mv.promotion || '');
+  play(c.inCheck() ? 'check' : mv.captured ? 'capture' : 'move');
+  haptic('light');
+  if (!R.var) {
+    // сходил как в партии — просто идём по партии дальше
+    if (R.ply < R.fens.length - 1 && R.rec.uci[R.ply] === uci) { R.ply++; renderReviewPos(); return; }
+    R.var = { base: R.ply, moves: [], at: 0 };
+  }
+  R.var.moves = R.var.moves.slice(0, R.var.at);
+  R.var.moves.push({ uci, san: mv.san, fen: c.fen(), color: mv.color });
+  R.var.at = R.var.moves.length;
+  renderReviewPos();
+}
+
+function varText(R) {
+  const v = R.var;
+  const startPly = v.base; // номер полухода, с которого начинается вариант
+  let out = '';
+  v.moves.forEach((m, j) => {
+    const ply = startPly + j;
+    if (ply % 2 === 0) out += `${ply / 2 + 1}. `;
+    else if (j === 0) out += `${Math.floor(ply / 2) + 1}… `;
+    out += `<span class="${j + 1 === v.at ? 'cur' : ''}">${esc(m.san)}</span> `;
+  });
+  return out;
+}
+
+// ---------- Линии движка в разборе ----------
+
+let linesOn = localStorage.getItem('chess_lines') === '1';
+let linesTok = 0;
+
+function syncLinesBtn() {
+  $('#r-lines-btn').classList.toggle('sel', linesOn);
+  $('#r-lines-btn').textContent = linesOn ? 'Линии движка ✓' : 'Линии движка';
+}
+
+async function renderLines(R, fen, hidden) {
+  const box = $('#r-lines');
+  const tok = ++linesTok;
+  if (!linesOn) { box.hidden = true; return; }
+  box.hidden = false;
+  if (hidden) { box.innerHTML = '<p class="muted small">Линии спрятаны, пока решаешь задачу.</p>'; return []; }
+  const c = new Chess(fen);
+  if (c.isGameOver()) { box.innerHTML = '<p class="muted small">Партия окончена в этой позиции.</p>'; return []; }
+  box.innerHTML = '<p class="muted small">Движок считает…</p>';
+  let res = null;
+  try { res = await opp.analyse(fen, { depth: 14, multipv: 3, latest: 'review', options: { UCI_LimitStrength: 'false' } }); } catch {}
+  if (tok !== linesTok || S.review !== R) return;
+  if (!res) { box.innerHTML = '<p class="muted small">Движок не ответил. Попробуй ещё раз.</p>'; return; }
+  const sign = R.rec.color === 'w' ? 1 : -1;
+  const moveNo = (ply) => (ply % 2 === 0 ? `${ply / 2 + 1}.` : `${Math.floor(ply / 2) + 1}…`);
+  const basePly = (c.moveNumber() - 1) * 2 + (c.turn() === 'b' ? 1 : 0);
+  box.innerHTML = res.lines.slice(0, 3).map((l) => {
+    const cc = new Chess(fen);
+    const sans = [];
+    for (const u of l.pv.slice(0, 7)) {
+      let mv;
+      try { mv = cc.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] }); } catch { break; }
+      const ply = basePly + sans.length;
+      sans.push((ply % 2 === 0 || sans.length === 0 ? moveNo(ply) + ' ' : '') + mv.san);
+    }
+    let score;
+    if (l.type === 'mate') {
+      const mine = (toWhite(l.value, fen) > 0) === (R.rec.color === 'w');
+      score = mine ? `мат в ${Math.abs(l.value)}` : `тебе мат в ${Math.abs(l.value)}`;
+    } else score = Math.round(winPct(sign * toWhite(l.cp, fen))) + '%';
+    return `<button class="eline" data-u="${l.pv[0]}"><b>${score}</b><span>${sans.join(' ')}</span></button>`;
+  }).join('') + '<p class="muted small lines-note">% — твои шансы. Нажми на линию, чтобы сыграть её первый ход.</p>';
+  box.querySelectorAll('.eline').forEach((b) => {
+    b.onclick = () => { const u = b.dataset.u; onFreeMove(u.slice(0, 2), u.slice(2, 4)); };
+  });
+  if (res.lines[0]?.pv?.[0]) {
+    const u = res.lines[0].pv[0];
+    cgReview.setAutoShapes([...cgReview.state.drawable.autoShapes, { orig: u.slice(0, 2), dest: u.slice(2, 4), brush: 'paleBlue' }]);
+  }
 }
 
 function renderReviewPos() {
   const R = S.review;
   const i = R.ply;
-  const fen = R.fens[i];
+  const fen = reviewFen(R);
   const c = new Chess(fen);
-  const last = i > 0 ? R.rec.uci[i - 1] : null;
+  const inVar = !!R.var;
+  let last = null;
+  if (inVar) last = R.var.at ? R.var.moves[R.var.at - 1].uci : (R.var.base > 0 ? R.rec.uci[R.var.base - 1] : null);
+  else last = i > 0 ? R.rec.uci[i - 1] : null;
   if (!last) cgReview.state.lastMove = undefined;
   cgReview.set({
     fen,
@@ -986,19 +1396,25 @@ function renderReviewPos() {
   const shapes = [];
   const sign = R.rec.color === 'w' ? 1 : -1;
   let info = '';
-  const k = R.sum?.keyMoment;
-  const puzzleHere = R.puzzle && k && i === k.ply;
-  const canMove = puzzleHere && R.puzzle === 'ask';
+  const k = curK(R);
+  const puzzleHere = !inVar && R.puzzle && k && i === k.ply;
+  const ask = puzzleHere && R.puzzle === 'ask';
+  // доска разбора свободная: ходить можно за ту сторону, чей ход; в задаче — только его ходы, с проверкой
   cgReview.set({
-    movable: canMove
+    movable: ask
       ? { color: cgColor(R.rec.color), dests: dests(c), free: false, showDests: true, events: { after: onPuzzleMove } }
-      : { color: undefined, dests: new Map() },
+      : c.isGameOver() ? { color: undefined, dests: new Map() }
+      : { color: cgColor(c.turn()), dests: dests(c), free: false, showDests: true, events: { after: onFreeMove } },
   });
-  if (puzzleHere) {
+  if (inVar) {
+    info = `<b>Свой вариант</b> <span class="muted small">после хода ${R.var.base ? moveLabel(R.var.base - 1) + ' ' + esc(R.moves[R.var.base - 1].san) : 'начала'}</span>
+      <div class="var-line">${varText(R)}</div>
+      <button class="btn small-btn" id="r-var-back">↩ Вернуться к партии</button>`;
+  } else if (puzzleHere) {
     if (R.puzzle === 'show') {
       shapes.push({ orig: k.best.slice(0, 2), dest: k.best.slice(2, 4), brush: 'green' });
       shapes.push({ orig: k.uci.slice(0, 2), dest: k.uci.slice(2, 4), brush: 'red' });
-      info = `<b>Сильнее было ${esc(k.bestSan)}</b> (зелёная стрелка). Ты сыграл ${esc(k.san)} (красная).`;
+      info = `<b>Сильнее было ${esc(k.bestSan)}</b> (зелёная стрелка). Ты сыграл ${esc(k.san)} (красная). Подвигай фигуры, чтобы понять почему.`;
     } else if (R.puzzle === 'solved') {
       shapes.push({ orig: k.best.slice(0, 2), dest: k.best.slice(2, 4), brush: 'green' });
       info = R.solvedExact
@@ -1008,7 +1424,7 @@ function renderReviewPos() {
       info = `<b>Твой ход.</b> Найди ход сильнее, чем ${esc(k.san)}, и сделай его прямо на доске.`;
     }
   } else if (i === 0) {
-    info = 'Начальная позиция';
+    info = 'Начальная позиция. Можно ходить фигурами и смотреть свои варианты.';
   } else {
     const mv = R.moves[i - 1];
     const who = mv.color === R.rec.color ? 'ты' : 'соперник';
@@ -1028,7 +1444,9 @@ function renderReviewPos() {
   }
   cgReview.setAutoShapes(shapes);
   $('#r-info').innerHTML = info;
-  document.querySelectorAll('#r-moves .mv').forEach((m) => m.classList.toggle('cur', +m.dataset.ply === i - 1));
+  if ($('#r-var-back')) $('#r-var-back').onclick = () => { const b = R.var.base; exitVar(R); R.ply = b; renderReviewPos(); };
+  renderLines(R, fen, ask);
+  document.querySelectorAll('#r-moves .mv').forEach((m) => m.classList.toggle('cur', !inVar && +m.dataset.ply === i - 1));
   const cur = document.querySelector('#r-moves .mv.cur');
   const box = $('#r-moves');
   if (cur) { // прокручиваем только список ходов, а не всю страницу
@@ -1037,7 +1455,8 @@ function renderReviewPos() {
     else if (top + cur.offsetHeight > box.scrollTop + box.clientHeight) box.scrollTop = top + cur.offsetHeight - box.clientHeight;
   }
   const cursor = $('#r-chart .cursor');
-  if (cursor && R.chartX) cursor.setAttribute('x1', R.chartX(i)), cursor.setAttribute('x2', R.chartX(i));
+  const cx = inVar ? R.var.base : i;
+  if (cursor && R.chartX) cursor.setAttribute('x1', R.chartX(cx)), cursor.setAttribute('x2', R.chartX(cx));
 }
 
 function renderMoves() {
@@ -1114,9 +1533,19 @@ function flushAwards() {
   if (pendingAwards.length) showAwards(pendingAwards.splice(0));
 }
 
+// Медальки читаем строго: если Telegram не отдал их, не считаем, что их нет
+// (иначе все полученные выдались бы заново)
+async function loadMedals() {
+  if (S.medals) return true;
+  const m = await store.getJSONStrict('medals', {});
+  if (m === undefined) return false;
+  S.medals = m || {};
+  return true;
+}
+
 async function doCheckMedals(gameId) {
-  if (!S.medals) S.medals = await store.getJSON('medals', {});
   S.agg = aggregate(S.games, { hisLevel: hisLevel(), lichessRapid: S.lichess?.rapid, puzzles: S.pz?.count || 0 });
+  if (!(await loadMedals())) return [];
   const fresh = [];
   for (const m of MEDALS) {
     if (m.special) continue; // особые выдаются отдельно
@@ -1250,7 +1679,13 @@ function nextAward() {
     const names = a.combo.map(({ m, tier }) => m.name + tierLabel(m, tier)).join(', ');
     card.querySelector('p').textContent = (a.combo.every((x) => x.retro) ? 'За уже сыгранные партии: ' : 'За эту партию: ') + names + '.';
     card.querySelector('.btn').textContent = 'Посмотреть';
-    card.querySelector('.btn').onclick = () => { box.hidden = true; awardShowing = false; awardQueue.length = 0; goMedals(); };
+    card.querySelector('.btn').onclick = () => {
+      const keep = awardQueue.filter((x) => x.m?.special); // особые покажем после
+      awardQueue.length = 0;
+      awardQueue.push(...keep);
+      goMedals();
+      nextAward();
+    };
   } else {
     const { m, tier } = a;
     card.querySelector('.kicker').textContent = m.special ? 'Особая медалька' : 'Новая медалька';
@@ -1475,7 +1910,8 @@ function nextPuzzle() {
 // ---------- Партии с Lichess ----------
 
 async function ensureLgList() {
-  if (!S.lgList) S.lgList = await fetchGames(100);
+  if (S.lgList && Date.now() - S.lgListTs > 5 * 60e3) S.lgList = null; // старше 5 минут — обновим
+  if (!S.lgList) { S.lgList = await fetchGames(100); S.lgListTs = Date.now(); }
   return S.lgList;
 }
 
@@ -1483,7 +1919,7 @@ async function goLichess() {
   S.review = null;
   show('lichess');
   $('#l-note').textContent = `Ник ${LICHESS_NICK}. Нажми на партию, и приложение её разберёт, как партии с ботом.`;
-  if (!S.lgList) $('#l-list').innerHTML = '<p class="muted">Загружаю партии с Lichess, это до 10 секунд…</p>';
+  if (!S.lgList || Date.now() - S.lgListTs > 5 * 60e3) $('#l-list').innerHTML = '<p class="muted">Загружаю партии с Lichess, это до 10 секунд…</p>';
   try { await ensureLgList(); } catch {
     $('#l-list').innerHTML = '<p class="muted">Не получилось загрузить партии с Lichess. Проверь интернет и попробуй ещё раз.</p>';
     return;
@@ -1530,6 +1966,7 @@ async function goInsights() {
   show('insights');
   $('#i-body').innerHTML = '<p class="muted">Собираю картину…</p>';
   try { await ensureLgList(); } catch {}
+  ratingHistory();
   if (currentScreen === 'insights') renderInsights();
 }
 
@@ -1542,6 +1979,8 @@ function renderInsights() {
   const op = openingStats(lg);
   const cl = clockLeft([...lg.filter((g) => g.speed === 'rapid' || g.speed === 'classical'), ...honest], tcBase);
   const out = [];
+  const rc = ratingCard();
+  if (rc) out.push(rc);
 
   // Главное — до трёх выводов
   const tips = [];
@@ -1606,42 +2045,26 @@ function renderInsights() {
   const todo = lg.filter((g) => !S.lgames.some((x) => x.id === g.id) && g.speed !== 'bullet');
   if (todo.length) {
     out.push(`<div class="card"><div class="key-title">Больше данных</div>
-      <p class="muted small">Этапы партии и задачи дня считаются по разобранным партиям. Можно разобрать сразу несколько последних партий с Lichess — это займёт пару минут, экран не закрывай.</p>
-      <button class="btn big" id="i-batch">${S.batch ? 'Разбираю…' : 'Разобрать 5 партий с Lichess'}</button>
+      <p class="muted small">Этапы партии и задачи дня считаются по разобранным партиям. Можно разобрать сразу несколько последних партий с Lichess. Это займёт пару минут; разбор идёт в фоне, можно уйти с экрана.</p>
+      <button class="btn big" id="i-batch" ${S.batch ? 'disabled' : ''}>${S.batch ? 'Разбираю…' : 'Разобрать 5 партий с Lichess'}</button>
       <div class="progress" id="i-prog" ${S.batch ? '' : 'hidden'}><div class="bar"><div></div></div><span></span></div></div>`);
   }
   if (!out.length) out.push('<p class="muted">Пока мало данных. Сыграй и разбери несколько партий — здесь появится картина твоей игры.</p>');
   $('#i-body').innerHTML = out.join('');
   if ($('#i-train')) $('#i-train').onclick = startOpening;
+  document.querySelectorAll('#i-body [data-rk]').forEach((b) => (b.onclick = () => { S.lrhKind = b.dataset.rk; renderInsights(); }));
   if ($('#i-batch')) $('#i-batch').onclick = () => batchAnalyse(todo.slice(0, 5));
 }
 
-// Разбирает несколько партий с Lichess подряд, пока открыт экран «Моя игра»
+// Разбирает несколько партий с Lichess подряд — в фоне, можно уйти с экрана
 async function batchAnalyse(list) {
   if (S.batch || !list.length) return;
-  const B = (S.batch = { done: 0 });
-  $('#i-batch').textContent = 'Разбираю…';
-  $('#i-batch').disabled = true;
-  const prog = $('#i-prog');
-  prog.hidden = false;
-  const stop = () => currentScreen !== 'insights' || S.batch !== B;
-  for (let k = 0; k < list.length; k++) {
-    const rec = { ...list[k] };
-    const setP = (p) => {
-      if (stop()) return;
-      $('#i-prog .bar div').style.width = ((k + p) / list.length) * 100 + '%';
-      $('#i-prog span').textContent = `Партия ${k + 1} из ${list.length}…`;
-    };
-    const res = await analyzeGame(analyst, rec.uci, setP, stop);
-    if (!res) break;
-    rec.evals = res.evals;
-    rec.bests = res.bests;
-    const sum = summarize(rec.uci, res.evals, res.bests, rec.color);
-    rec.acc = sum.me.accuracy;
-    rec.oppAcc = sum.opp.accuracy;
-    rec.errors = [sum.me.blunders, sum.me.mistakes, sum.me.inaccuracies];
-    await store.saveGame(rec);
-    upsertRec(rec);
+  const B = (S.batch = { ids: list.map((g) => g.id), done: 0 });
+  renderInsights();
+  const js = list.map((g) => analyseInBg({ ...g }));
+  for (const j of js) {
+    await j.done;
+    B.done++;
   }
   S.batch = null;
   await initPuzzles(); // новые ошибки — новые задачи
@@ -1924,13 +2347,22 @@ async function main() {
   opp = new Engine();
   analyst = new Engine();
 
-  $('#w-go').onclick = async () => { await store.set('welcomed', '1'); goHome(); };
+  $('#w-go').onclick = async () => {
+    await store.set('welcomed', '1');
+    if (started) goHome();
+    else afterStart();
+  };
   $('#h-letter').onclick = showWelcome;
   $('#h-theme').onclick = toggleTheme;
   $('#h-medals').onclick = goMedals;
   $('#m-sheet').onclick = (e) => { if (e.target.id === 'm-sheet') $('#m-sheet').hidden = true; };
   syncThemeToggle();
   $('#h-new').onclick = goSetup;
+  $('#h-quick').onclick = () => {
+    const last = S.lastSetup;
+    if (last) startNew({ level: hisLevel(), tc: DEFAULT_TC, color: 'w', mode: 'honest', ...last });
+  };
+  $('#l-refresh').onclick = () => { S.lgList = null; goLichess(); };
   $('#h-continue').onclick = async () => {
     const cur = await store.getJSON('current');
     if (cur) startGame(null, cur);
@@ -1939,19 +2371,34 @@ async function main() {
   $('#g-undo').onclick = undo;
   $('#g-hint').onclick = hint;
   $('#g-resign').onclick = resign;
+  $('#g-pause').onclick = pauseGame;
+  $('#g-resume').onclick = resumeGame;
+  $('#g-draw').onclick = offerDraw;
+  $('#g-sound').onclick = () => { setSoundOn(!sound.on); syncSoundBtn(); if (sound.on) play('move'); };
+  // телефоны дают звук только после касания — будим его при первом касании
+  document.addEventListener('pointerdown', unlockSound, { once: true });
   document.querySelectorAll('[data-nav]').forEach((b) => {
     b.onclick = () => {
       const R = S.review;
       if (!R) return;
+      if (R.var && (b.dataset.nav === 'prev' || b.dataset.nav === 'next')) return varStep(R, b.dataset.nav === 'next' ? 1 : -1);
       const to = { first: 0, prev: R.ply - 1, next: R.ply + 1, last: R.fens.length - 1 }[b.dataset.nav];
       goPly(to);
     };
   });
   document.addEventListener('keydown', (e) => {
     if (currentScreen !== 'review') return;
-    if (e.key === 'ArrowLeft') goPly(S.review.ply - 1);
-    if (e.key === 'ArrowRight') goPly(S.review.ply + 1);
+    const R = S.review;
+    if (!R) return;
+    if (e.key === 'ArrowLeft') R.var ? varStep(R, -1) : goPly(R.ply - 1);
+    if (e.key === 'ArrowRight') R.var ? varStep(R, 1) : goPly(R.ply + 1);
   });
+  $('#r-lines-btn').onclick = () => {
+    linesOn = !linesOn;
+    localStorage.setItem('chess_lines', linesOn ? '1' : '0');
+    syncLinesBtn();
+    if (S.review) renderReviewPos();
+  };
   $('#r-home').onclick = () => (S.review?.rec.src === 'lichess' ? goLichess() : goHome());
   $('#h-puzzles').onclick = goPuzzles;
   $('#h-lichess').onclick = goLichess;
@@ -1972,25 +2419,34 @@ async function main() {
     if (currentScreen === 'review' && S.review?.sum) renderChart();
   });
   // Свернул или закрыл приложение — сразу сохраняем часы, чтобы время не «возвращалось»
-  document.addEventListener('visibilitychange', () => { if (document.hidden) saveCurrent(); });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) return;
+    if (S.game?.clock && S.game.uci.length && !S.game.rt.over) pauseGame(); // ушёл из приложения — пауза
+    saveCurrent();
+  });
   window.addEventListener('pagehide', saveCurrent);
 
   await loadLichess().catch(() => {});
   const welcomed = await store.get('welcomed');
   if (!welcomed) showWelcome();
-  else {
-    await goHome();
-    await giveSpecial();
-    // бот прислал кнопку «Разобрать партию»: открываем сразу её
-    const gid = new URLSearchParams(location.search).get('game');
-    if (gid && /^[A-Za-z0-9]{8}$/.test(gid)) openLichessGame(gid);
-  }
+  else afterStart();
+}
+
+// После приветствия (или сразу, если оно уже было): главная, особые медальки, партия из бота
+let started = false;
+async function afterStart() {
+  started = true;
+  await goHome();
+  await giveSpecial();
+  // бот прислал кнопку «Разобрать партию»: открываем сразу её
+  const gid = new URLSearchParams(location.search).get('game');
+  if (gid && /^[A-Za-z0-9]{8}$/.test(gid)) openLichessGame(gid);
 }
 
 // Особые медальки Руслану: выдаются один раз при первом открытии после обновления
 async function giveSpecial() {
   if (!(await isOwner(tg))) return;
-  if (!S.medals) S.medals = await store.getJSON('medals', {});
+  if (!(await loadMedals())) return;
   const fresh = SPECIAL_IDS.filter((id) => !S.medals[id]).map((id) => MEDALS.find((m) => m.id === id));
   if (!fresh.length) return;
   fresh.forEach((m) => { S.medals[m.id] = { tier: 1, date: Date.now() }; });
