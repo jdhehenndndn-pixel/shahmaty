@@ -457,3 +457,13 @@ cg-board square.check { background: radial-gradient(ellipse at center, rgba(229,
 .sv-moves button { border: 1px solid var(--line, #ccc); background: transparent; color: inherit; border-radius: 8px; padding: 5px 9px; font: inherit; font-size: 14px; }
 .sv-moves button.on { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
 #solve .row button { flex: 1; font-size: 20px; }
+
+/* Шкала преимущества в разборе: белые снизу, если смотрим за белых */
+.board-wrap.with-bar { position: relative; padding-left: 22px; box-sizing: border-box; }
+.advbar { position: absolute; left: 0; top: 0; bottom: 0; width: 17px; border-radius: 4px; overflow: hidden; background: #403d39; box-shadow: 0 0 0 1px var(--line); }
+.advbar .eb-fill { position: absolute; left: 0; right: 0; bottom: 0; height: 50%; background: #f2f0ea; transition: height .35s ease; }
+.advbar.flip .eb-fill { bottom: auto; top: 0; }
+.advbar .eb-num { position: absolute; left: 0; right: 0; text-align: center; font-size: 8.5px; font-weight: 700; line-height: 1; letter-spacing: -.3px; }
+.advbar .eb-num.low { bottom: 3px; } .advbar .eb-num.high { top: 3px; }
+.advbar .eb-num.w { color: #333; } .advbar .eb-num.b { color: #eee; }
+.advbar.unknown { opacity: .35; }

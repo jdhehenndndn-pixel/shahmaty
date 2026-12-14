@@ -1336,6 +1336,33 @@ function syncLinesBtn() {
   $('#r-lines-btn').textContent = linesOn ? 'Линии движка ✓' : 'Линии движка';
 }
 
+// Шкала преимущества сбоку доски. cp — оценка за белых (null — пока неизвестна)
+function setEvalBar(R, cp) {
+  const bar = $('#r-evalbar');
+  if (!bar) return;
+  const flip = R.rec.color === 'b';
+  bar.classList.toggle('flip', flip);
+  bar.classList.toggle('unknown', cp == null);
+  if (cp == null) return;
+  const mate = Math.abs(cp) >= 9000;
+  const white = mate ? (cp > 0 ? 100 : 0) : winPct(cp);
+  bar.querySelector('.eb-fill').style.height = white + '%';
+  const num = bar.querySelector('.eb-num');
+  const moves = Math.round((10000 - Math.abs(cp)) / 10);
+  num.textContent = mate ? (moves ? 'M' + moves : '#') : (Math.abs(cp) / 100).toFixed(Math.abs(cp) >= 1000 ? 0 : 1);
+  // число пишем на стороне того, кто лучше: на белом поле, если лучше белые
+  const wBetter = cp >= 0;
+  num.className = 'eb-num ' + (wBetter ? 'w ' : 'b ') + ((wBetter !== flip) ? 'low' : 'high');
+}
+let barTok = 0;
+async function barEval(R, fen) {
+  const tok = ++barTok;
+  let res = null;
+  try { res = await opp.analyse(fen, { depth: 12, multipv: 1, latest: 'review', options: { UCI_LimitStrength: 'false' } }); } catch {}
+  if (tok !== barTok || S.review !== R || !res?.lines?.[0]) return;
+  setEvalBar(R, toWhite(res.lines[0].cp, fen));
+}
+
 async function renderLines(R, fen, hidden) {
   const box = $('#r-lines');
   const tok = ++linesTok;
@@ -1371,6 +1398,7 @@ async function renderLines(R, fen, hidden) {
   box.querySelectorAll('.eline').forEach((b) => {
     b.onclick = () => { const u = b.dataset.u; onFreeMove(u.slice(0, 2), u.slice(2, 4)); };
   });
+  if (R.var && res.lines[0]) setEvalBar(R, toWhite(res.lines[0].cp, fen));
   if (res.lines[0]?.pv?.[0]) {
     const u = res.lines[0].pv[0];
     cgReview.setAutoShapes([...cgReview.state.drawable.autoShapes, { orig: u.slice(0, 2), dest: u.slice(2, 4), brush: 'paleBlue' }]);
@@ -1443,6 +1471,10 @@ function renderReviewPos() {
     if (t != null) info += ` <span class="muted">· на ход ${fmtDur(t)}</span>`;
   }
   cgReview.setAutoShapes(shapes);
+  // шкала: в партии — готовая оценка разбора, в своём варианте — считает движок
+  if (!inVar && R.rec.evals && R.rec.evals.length > i) setEvalBar(R, R.rec.evals[i]);
+  else if (c.isGameOver()) setEvalBar(R, terminalEval(c) ?? 0);
+  else { setEvalBar(R, null); if (!linesOn) barEval(R, fen); }
   $('#r-info').innerHTML = info;
   if ($('#r-var-back')) $('#r-var-back').onclick = () => { const b = R.var.base; exitVar(R); R.ply = b; renderReviewPos(); };
   renderLines(R, fen, ask);
