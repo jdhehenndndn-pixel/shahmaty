@@ -21,7 +21,7 @@
   </script>
   <link rel="stylesheet" href="vendor/chessground.base.css">
   <link rel="stylesheet" href="vendor/chessground.cburnett.css">
-  <link rel="stylesheet" href="style.css?v=r2">
+  <link rel="stylesheet" href="style.css?v=r3">
 </head>
 <body>
 
@@ -130,6 +130,16 @@
   <div id="p-done" hidden></div>
 </section>
 
+<section id="solve" class="screen">
+  <div class="m-head"><h1>Решение загадки</h1></div>
+  <div class="muted small p-src" id="sv-title"></div>
+  <div class="board-wrap"><div id="sv-board" class="cg-wrap"></div></div>
+  <div class="move-info" id="sv-info"></div>
+  <div class="sv-moves" id="sv-moves"></div>
+  <div class="row"><button class="btn" id="sv-prev">←</button><button class="btn primary" id="sv-next">→</button></div>
+  <button class="btn" id="sv-home">На главную</button>
+</section>
+
 <section id="rep" class="screen">
   <div id="rep-list">
     <h1>Мои дебюты</h1>
@@ -185,6 +195,6 @@
 </div>
 <div class="toast" id="toast" hidden></div>
 
-<script type="module" src="js/app.js?v=r2"></script>
+<script type="module" src="js/app.js?v=r3"></script>
 </body>
 </html>

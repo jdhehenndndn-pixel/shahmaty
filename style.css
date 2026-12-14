@@ -451,3 +451,9 @@ cg-board square.check { background: radial-gradient(ellipse at center, rgba(229,
 .rating-axis { display: flex; justify-content: space-between; margin-top: 4px; }
 #h-rating { cursor: pointer; }
 #lichess .m-head { align-items: center; }
+
+/* Решение загадки из бота: ходы чипами */
+.sv-moves { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 10px; }
+.sv-moves button { border: 1px solid var(--line, #ccc); background: transparent; color: inherit; border-radius: 8px; padding: 5px 9px; font: inherit; font-size: 14px; }
+.sv-moves button.on { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
+#solve .row button { flex: 1; font-size: 20px; }

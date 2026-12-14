@@ -2439,9 +2439,64 @@ async function afterStart() {
   await goHome();
   await giveSpecial();
   // бот прислал кнопку «Разобрать партию»: открываем сразу её
-  const gid = new URLSearchParams(location.search).get('game');
+  const qs = new URLSearchParams(location.search);
+  const gid = qs.get('game');
   if (gid && /^[A-Za-z0-9]{8}$/.test(gid)) openLichessGame(gid);
+  else if (qs.get('sol')) openSolve(qs.get('sol'), qs.get('mv') || '', qs.get('t') || '');
 }
+
+// ---------- Решение загадки из бота: позиция и ходы, листаем стрелками ----------
+
+let cgSolve = null;
+const SV = { fens: [], sans: [], lasts: [], i: 0, color: 'white' };
+
+function openSolve(fen, mv, title) {
+  let c;
+  try { c = new Chess(fen); } catch { return; }
+  SV.color = c.turn() === 'w' ? 'white' : 'black';
+  SV.fens = [c.fen()]; SV.sans = []; SV.lasts = [null]; SV.i = 0;
+  for (const san of mv.split(' ').filter(Boolean)) {
+    const n = c.moveNumber(), white = c.turn() === 'w';
+    let m;
+    try { m = c.move(san); } catch { break; }
+    SV.sans.push((white ? `${n}. ` : `${n}… `) + m.san);
+    SV.fens.push(c.fen()); SV.lasts.push([m.from, m.to]);
+  }
+  $('#sv-title').textContent = title;
+  show('solve');
+  if (!cgSolve) {
+    cgSolve = Chessground($('#sv-board'), {
+      coordinates: true, animation: { duration: 250 }, viewOnly: true,
+      movable: { color: undefined }, drawable: { enabled: false, visible: true },
+    });
+  }
+  cgSolve.set({ orientation: SV.color });
+  $('#sv-moves').innerHTML = SV.sans.map((t, k) => `<button data-k="${k + 1}">${t}</button>`).join('');
+  renderSolve();
+}
+
+function renderSolve() {
+  const i = SV.i;
+  cgSolve.set({ fen: SV.fens[i], lastMove: SV.lasts[i] || undefined });
+  if (!SV.lasts[i]) cgSolve.state.lastMove = undefined;
+  const who = SV.color === 'white' ? 'белых' : 'чёрных';
+  $('#sv-info').textContent = i === 0 ? `Исходная позиция, ход ${who}. Жми →`
+    : SV.sans[i - 1] + (SV.sans[i - 1].includes('#') ? ' — мат!' : '') + (i === SV.sans.length && !SV.sans[i - 1].includes('#') ? ' — дальше позиция выиграна' : '');
+  document.querySelectorAll('#sv-moves button').forEach((b) => b.classList.toggle('on', +b.dataset.k === i));
+  $('#sv-prev').disabled = i === 0;
+  $('#sv-next').disabled = i === SV.sans.length;
+  if (i && SV.sans[i - 1].includes('+')) play('check'); else if (i) play(SV.sans[i - 1].includes('x') ? 'capture' : 'move');
+}
+
+function solveStep(d) {
+  const j = Math.max(0, Math.min(SV.sans.length, SV.i + d));
+  if (j === SV.i) return;
+  SV.i = j; haptic('light'); renderSolve();
+}
+$('#sv-prev').onclick = () => solveStep(-1);
+$('#sv-next').onclick = () => solveStep(1);
+$('#sv-home').onclick = () => goHome();
+$('#sv-moves').onclick = (e) => { const b = e.target.closest('button'); if (b) { SV.i = +b.dataset.k; renderSolve(); } };
 
 // Особые медальки Руслану: выдаются один раз при первом открытии после обновления
 async function giveSpecial() {
