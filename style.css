@@ -471,3 +471,5 @@ cg-board square.check { background: radial-gradient(ellipse at center, rgba(229,
 .sv-vars { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 8px; }
 .sv-vars button { border: 1px solid var(--line); background: transparent; color: inherit; border-radius: 999px; padding: 6px 12px; font: inherit; font-size: 14px; }
 .sv-vars button.on { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
+.wrong-btns { flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.wrong-btns .btn { flex: 0 0 auto; }

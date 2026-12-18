@@ -1170,6 +1170,7 @@ function renderKey() {
     <div class="row">${btns}</div>`;
   const open = (mode) => {
     R.puzzle = mode;
+    R.wrong = null;
     if (mode === 'show' && !R.mres[R.mi]) R.mres[R.mi] = 'peek'; // после подсказки задача в медальки не идёт
     R.feedback = '';
     exitVar(R);
@@ -1205,8 +1206,8 @@ async function onPuzzleMove(orig, dest) {
     setTimeout(() => { if (S.review === R && R.puzzle === 'ask') renderReviewPos(); }, 1000);
   };
   if (uci.slice(0, 4) === k.best.slice(0, 4)) return puzzleSolved(R, mv.san, true);
-  if (uci === k.uci) return retry(`${mv.san} — это ход из партии. Попробуй другой.`);
   cgReview.set({ movable: { color: undefined, dests: new Map() } });
+  if (uci === k.uci) { $('#r-info').innerHTML = 'Смотрю, что ответит соперник…'; return showWrong(R, k, uci, true); }
   $('#r-info').innerHTML = 'Проверяю…';
   let cp = terminalEval(c);
   if (cp === null) {
@@ -1221,7 +1222,94 @@ async function onPuzzleMove(orig, dest) {
   if (S.review !== R || R.puzzle !== 'ask') return;
   const after = winPct((R.rec.color === 'w' ? 1 : -1) * cp);
   if (after >= k.before - 3) return puzzleSolved(R, mv.san, false);
-  retry(`${mv.san} — не то, шансы были бы ${Math.round(after)}%. Попробуй ещё.`);
+  showWrong(R, k, uci, false);
+}
+
+// ---------- Почему ход слабый: ответ соперника и продолжение ----------
+
+const PVAL = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
+function material(fen, color) {
+  let v = 0;
+  for (const ch of fen.split(' ')[0]) {
+    const t = ch.toLowerCase();
+    if (!(t in PVAL)) continue;
+    v += ((ch === t) === (color === 'b') ? 1 : -1) * PVAL[t];
+  }
+  return v;
+}
+// Сколько фигур каждого вида у стороны: { p: 8, n: 2, … }
+function pieceCount(fen, color) {
+  const n = { p: 0, n: 0, b: 0, r: 0, q: 0 };
+  for (const ch of fen.split(' ')[0]) {
+    const t = ch.toLowerCase();
+    if (t in n && (ch === t) === (color === 'b')) n[t]++;
+  }
+  return n;
+}
+const ACC = { p: ['пешку', 'две пешки', 'пешки'], m: ['фигуру', 'две фигуры', 'фигуры'], r: ['ладью', 'две ладьи', 'ладьи'], q: ['ферзя', 'двух ферзей', 'ферзей'] };
+const lostList = (net) => ['q', 'r', 'm', 'p'].filter((t) => net[t] > 0)
+  .map((t) => (net[t] === 1 ? ACC[t][0] : net[t] === 2 ? ACC[t][1] : `${net[t]} ${ACC[t][2]}`));
+const joinRu = (a) => (a.length > 1 ? a.slice(0, -1).join(', ') + ' и ' + a.at(-1) : a[0] || '');
+// Итог разменов: что сторона отдала и что получила (одинаковое взаимно сокращается; конь и слон — «фигура»)
+function tradeText(base, end, me) {
+  const opp = me === 'w' ? 'b' : 'w';
+  const lost = (c) => { const a = pieceCount(base, c), b = pieceCount(end, c); return { p: a.p - b.p, m: a.n + a.b - b.n - b.b, r: a.r - b.r, q: a.q - b.q }; };
+  const L = lost(me), T = lost(opp);
+  const give = {}, get = {};
+  for (const t of ['p', 'm', 'r', 'q']) { const d = L[t] - T[t]; if (d > 0) give[t] = d; else if (d < 0) get[t] = -d; }
+  const g = joinRu(lostList(give)), r = joinRu(lostList(get));
+  if (!g) return '';
+  return r ? `ты отдаёшь ${g} за ${r}` : `ты теряешь ${g}`;
+}
+
+
+// Считает ответ соперника на ход uci в позиции задачи k и показывает его (stage 'move'),
+// а по кнопке «Показать продолжение» — вариант на доске, который можно листать
+async function showWrong(R, k, uci, fromGame) {
+  const base = R.fens[k.ply];
+  const c = new Chess(base);
+  const mv = c.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] });
+  const moves = [{ uci, san: mv.san, fen: c.fen(), color: mv.color }];
+  let res = null;
+  if (!c.isGameOver()) {
+    try { res = await analyst.analyse(c.fen(), { depth: 14, multipv: 1 }); } catch {}
+    if (S.review !== R) return;
+  }
+  const l = res?.lines?.[0];
+  for (const u of (l?.pv || []).slice(0, 5)) {
+    let m;
+    try { m = c.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] }); } catch { break; }
+    moves.push({ uci: u, san: m.san, fen: c.fen(), color: m.color });
+    if (c.isGameOver()) break;
+  }
+  const me = R.rec.color;
+  const sign = me === 'w' ? 1 : -1;
+  const after = l ? Math.round(winPct(sign * toWhite(l.cp, moves[0].fen))) : null;
+  const reply = moves[1]?.san;
+  let why = '';
+  if (l?.type === 'mate' && l.value > 0) why = `соперник ставит мат в ${l.value}`;
+  else {
+    // материал считаем в конце всей линии движка: так не ловим середину размена
+    const full = new Chess(moves[0].fen);
+    for (const u of l?.pv || []) { try { full.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] }); } catch { break; } }
+    const d = material(base, me) - material(full.fen(), me);
+    if (d >= 1) why = tradeText(base, full.fen(), me);
+  }
+  const head = fromGame ? `${mv.san} — это ход из партии.` : `${mv.san} — не лучший ход.`;
+  const chances = after != null ? ` Шансы ${Math.round(k.before)}% → ${after}%.` : '';
+  const tail = reply ? ` Соперник ответит ${reply}${why ? ', и ' + why : ', и позиция становится хуже'}.` : '';
+  R.wrong = { uci, moves, reply: moves[1]?.uci, note: head + chances + tail, fromGame };
+  R.feedback = '';
+  notify('error');
+  if (R.puzzle === 'ask' || R.puzzle === 'show') renderReviewPos();
+}
+
+function wrongLine(R) {
+  const w = R.wrong;
+  R.var = { base: curK(R).ply, moves: w.moves, at: Math.min(2, w.moves.length), note: w.note };
+  R.wrong = null;
+  play('move');
+  renderReviewPos();
 }
 
 function puzzleSolved(R, san, exact) {
@@ -1261,6 +1349,7 @@ function goPly(i) {
   R.ply = Math.max(0, Math.min(R.fens.length - 1, i));
   const k = curK(R);
   if (R.puzzle && k && R.ply !== k.ply) { R.puzzle = false; R.feedback = ''; }
+  R.wrong = null;
   if (prev !== R.ply) {
     haptic('light');
     if (Math.abs(prev - R.ply) === 1 && R.ply > 0) { // шаг на один ход — со звуком хода
@@ -1434,15 +1523,28 @@ function renderReviewPos() {
       : c.isGameOver() ? { color: undefined, dests: new Map() }
       : { color: cgColor(c.turn()), dests: dests(c), free: false, showDests: true, events: { after: onFreeMove } },
   });
-  if (inVar) {
-    info = `<b>Свой вариант</b> <span class="muted small">после хода ${R.var.base ? moveLabel(R.var.base - 1) + ' ' + esc(R.moves[R.var.base - 1].san) : 'начала'}</span>
+  const wr = !inVar && puzzleHere && R.wrong;
+  if (wr) {
+    // неверный ход стоит на доске, красная стрелка — ответ соперника
+    const m0 = wr.moves[0];
+    cgReview.set({ fen: m0.fen, lastMove: [m0.uci.slice(0, 2), m0.uci.slice(2, 4)], turnColor: cgColor(new Chess(m0.fen).turn()),
+      check: new Chess(m0.fen).inCheck() ? cgColor(new Chess(m0.fen).turn()) : false, movable: { color: undefined, dests: new Map() } });
+    if (wr.reply) shapes.push({ orig: wr.reply.slice(0, 2), dest: wr.reply.slice(2, 4), brush: 'red' });
+    info = `<b>${esc(wr.note)}</b>
+      <div class="row wrong-btns">${wr.moves.length > 1 ? '<button class="btn small-btn" id="r-w-line">Показать продолжение</button>' : ''}
+      ${R.puzzle === 'ask' ? '<button class="btn small-btn" id="r-w-again">Попробовать ещё</button><button class="btn small-btn" id="r-w-show">Показать ответ</button>' : '<button class="btn small-btn" id="r-w-again">↩ К задаче</button>'}</div>`;
+  } else if (inVar) {
+    info = R.var.note ? `<b>${esc(R.var.note)}</b><div class="muted small">Листай ◀ ▶ или двигай фигуры сам.</div>
+      <div class="var-line">${varText(R)}</div>
+      <button class="btn small-btn" id="r-var-back">↩ Вернуться к задаче</button>` : `<b>Свой вариант</b> <span class="muted small">после хода ${R.var.base ? moveLabel(R.var.base - 1) + ' ' + esc(R.moves[R.var.base - 1].san) : 'начала'}</span>
       <div class="var-line">${varText(R)}</div>
       <button class="btn small-btn" id="r-var-back">↩ Вернуться к партии</button>`;
   } else if (puzzleHere) {
     if (R.puzzle === 'show') {
       shapes.push({ orig: k.best.slice(0, 2), dest: k.best.slice(2, 4), brush: 'green' });
       shapes.push({ orig: k.uci.slice(0, 2), dest: k.uci.slice(2, 4), brush: 'red' });
-      info = `<b>Сильнее было ${esc(k.bestSan)}</b> (зелёная стрелка). Ты сыграл ${esc(k.san)} (красная). Подвигай фигуры, чтобы понять почему.`;
+      info = `<b>Сильнее было ${esc(k.bestSan)}</b> (зелёная стрелка). Ты сыграл ${esc(k.san)} (красная).
+        <div class="row wrong-btns"><button class="btn small-btn" id="r-w-game">Почему мой ход слабый</button></div>`;
     } else if (R.puzzle === 'solved') {
       shapes.push({ orig: k.best.slice(0, 2), dest: k.best.slice(2, 4), brush: 'green' });
       info = R.solvedExact
@@ -1472,11 +1574,16 @@ function renderReviewPos() {
   }
   cgReview.setAutoShapes(shapes);
   // шкала: в партии — готовая оценка разбора, в своём варианте — считает движок
-  if (!inVar && R.rec.evals && R.rec.evals.length > i) setEvalBar(R, R.rec.evals[i]);
+  if (wr) { setEvalBar(R, null); barEval(R, wr.moves[0].fen); }
+  else if (!inVar && R.rec.evals && R.rec.evals.length > i) setEvalBar(R, R.rec.evals[i]);
   else if (c.isGameOver()) setEvalBar(R, terminalEval(c) ?? 0);
   else { setEvalBar(R, null); if (!linesOn) barEval(R, fen); }
   $('#r-info').innerHTML = info;
   if ($('#r-var-back')) $('#r-var-back').onclick = () => { const b = R.var.base; exitVar(R); R.ply = b; renderReviewPos(); };
+  if ($('#r-w-line')) $('#r-w-line').onclick = () => wrongLine(R);
+  if ($('#r-w-again')) $('#r-w-again').onclick = () => { R.wrong = null; renderReviewPos(); };
+  if ($('#r-w-show')) $('#r-w-show').onclick = () => { R.wrong = null; R.puzzle = 'show'; if (!R.mres[R.mi]) R.mres[R.mi] = 'peek'; renderKey(); renderReviewPos(); };
+  if ($('#r-w-game')) $('#r-w-game').onclick = (e) => { e.target.disabled = true; e.target.textContent = 'Считаю…'; showWrong(R, k, k.uci, true); };
   renderLines(R, fen, ask);
   document.querySelectorAll('#r-moves .mv').forEach((m) => m.classList.toggle('cur', !inVar && +m.dataset.ply === i - 1));
   const cur = document.querySelector('#r-moves .mv.cur');
