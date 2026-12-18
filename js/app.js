@@ -2480,20 +2480,14 @@ async function afterStart() {
 // ---------- Решение загадки из бота: позиция и ходы, листаем стрелками ----------
 
 let cgSolve = null;
-const SV = { fens: [], sans: [], lasts: [], i: 0, color: 'white' };
+const SV = { fens: [], sans: [], lasts: [], i: 0, color: 'white', vars: [], v: 0, base: '' };
 
+// mv — варианты через «;», каждый начинается с хода-решения
 function openSolve(fen, mv, title) {
-  let c;
-  try { c = new Chess(fen); } catch { return; }
-  SV.color = c.turn() === 'w' ? 'white' : 'black';
-  SV.fens = [c.fen()]; SV.sans = []; SV.lasts = [null]; SV.i = 0;
-  for (const san of mv.split(' ').filter(Boolean)) {
-    const n = c.moveNumber(), white = c.turn() === 'w';
-    let m;
-    try { m = c.move(san); } catch { break; }
-    SV.sans.push((white ? `${n}. ` : `${n}… `) + m.san);
-    SV.fens.push(c.fen()); SV.lasts.push([m.from, m.to]);
-  }
+  try { new Chess(fen); } catch { return; }
+  SV.base = fen;
+  SV.vars = mv.split(';').map((v) => v.split(' ').filter(Boolean)).filter((v) => v.length);
+  if (!SV.vars.length) SV.vars = [[]];
   $('#sv-title').textContent = title;
   show('solve');
   if (!cgSolve) {
@@ -2502,7 +2496,36 @@ function openSolve(fen, mv, title) {
       movable: { color: undefined }, drawable: { enabled: false, visible: true },
     });
   }
+  // переключатели «Если Qe7 / Если Na5»: по второму ходу варианта — ответу соперника
+  const box = $('#sv-vars');
+  box.hidden = SV.vars.length < 2;
+  box.innerHTML = SV.vars.map((v, k) => {
+    const c = new Chess(fen);
+    let reply = '';
+    try { c.move(v[0]); reply = v[1] ? c.move(v[1]).san : ''; } catch {}
+    return `<button data-v="${k}">${reply ? 'Если ' + reply : 'Вариант ' + (k + 1)}</button>`;
+  }).join('');
+  SV.i = 0;
+  pickVar(0);
+}
+
+function pickVar(v) {
+  SV.v = v;
+  const c = new Chess(SV.base);
+  SV.color = c.turn() === 'w' ? 'white' : 'black';
+  SV.fens = [c.fen()]; SV.sans = []; SV.lasts = [null];
+  for (const san of SV.vars[v]) {
+    const n = c.moveNumber(), white = c.turn() === 'w';
+    let m;
+    try { m = c.move(san); } catch { break; }
+    SV.sans.push((white ? `${n}. ` : `${n}… `) + m.san);
+    SV.fens.push(c.fen()); SV.lasts.push([m.from, m.to]);
+  }
+  // в другом варианте остаёмся на том же месте, но не дальше его длины; ход-решение общий
+  SV.i = Math.min(SV.i || 0, SV.sans.length);
+  if (v && SV.i < 2 && SV.sans.length > 1) SV.i = 2;
   cgSolve.set({ orientation: SV.color });
+  document.querySelectorAll('#sv-vars button').forEach((b) => b.classList.toggle('on', +b.dataset.v === v));
   $('#sv-moves').innerHTML = SV.sans.map((t, k) => `<button data-k="${k + 1}">${t}</button>`).join('');
   renderSolve();
 }
@@ -2528,6 +2551,7 @@ function solveStep(d) {
 $('#sv-prev').onclick = () => solveStep(-1);
 $('#sv-next').onclick = () => solveStep(1);
 $('#sv-home').onclick = () => goHome();
+$('#sv-vars').onclick = (e) => { const b = e.target.closest('button'); if (b) { haptic('light'); pickVar(+b.dataset.v); } };
 $('#sv-moves').onclick = (e) => { const b = e.target.closest('button'); if (b) { SV.i = +b.dataset.k; renderSolve(); } };
 
 // Особые медальки Руслану: выдаются один раз при первом открытии после обновления

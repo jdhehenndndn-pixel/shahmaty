@@ -21,7 +21,7 @@
   </script>
   <link rel="stylesheet" href="vendor/chessground.base.css">
   <link rel="stylesheet" href="vendor/chessground.cburnett.css">
-  <link rel="stylesheet" href="style.css?v=r4">
+  <link rel="stylesheet" href="style.css?v=r5">
 </head>
 <body>
 
@@ -101,14 +101,14 @@
   <div class="card key" id="r-key" hidden></div>
   <div class="progress" id="r-progress" hidden><div class="bar"><div></div></div><span></span></div>
   <div class="board-wrap with-bar"><div class="advbar" id="r-evalbar"><div class="eb-fill"></div><span class="eb-num"></span></div><div id="r-board" class="cg-wrap"></div></div>
-  <div class="move-info" id="r-info"></div>
-  <div class="lines" id="r-lines" hidden></div>
   <div class="nav">
     <button class="btn" data-nav="first">⏮</button>
     <button class="btn" data-nav="prev">◀</button>
     <button class="btn" data-nav="next">▶</button>
     <button class="btn" data-nav="last">⏭</button>
   </div>
+  <div class="move-info" id="r-info"></div>
+  <div class="lines" id="r-lines" hidden></div>
   <button class="chip lines-btn" id="r-lines-btn">Линии движка</button>
   <div class="chart-title muted small">Твои шансы по ходу партии (нажми на график)</div>
   <svg id="r-chart" class="chart"></svg>
@@ -133,6 +133,7 @@
 <section id="solve" class="screen">
   <div class="m-head"><h1>Решение загадки</h1></div>
   <div class="muted small p-src" id="sv-title"></div>
+  <div class="sv-vars" id="sv-vars" hidden></div>
   <div class="board-wrap"><div id="sv-board" class="cg-wrap"></div></div>
   <div class="move-info" id="sv-info"></div>
   <div class="sv-moves" id="sv-moves"></div>
@@ -195,6 +196,6 @@
 </div>
 <div class="toast" id="toast" hidden></div>
 
-<script type="module" src="js/app.js?v=r4"></script>
+<script type="module" src="js/app.js?v=r5"></script>
 </body>
 </html>

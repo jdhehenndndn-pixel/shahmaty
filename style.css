@@ -467,3 +467,7 @@ cg-board square.check { background: radial-gradient(ellipse at center, rgba(229,
 .advbar .eb-num.low { bottom: 3px; } .advbar .eb-num.high { top: 3px; }
 .advbar .eb-num.w { color: #333; } .advbar .eb-num.b { color: #eee; }
 .advbar.unknown { opacity: .35; }
+#review .nav { margin-top: 10px; }
+.sv-vars { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 8px; }
+.sv-vars button { border: 1px solid var(--line); background: transparent; color: inherit; border-radius: 999px; padding: 6px 12px; font: inherit; font-size: 14px; }
+.sv-vars button.on { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
